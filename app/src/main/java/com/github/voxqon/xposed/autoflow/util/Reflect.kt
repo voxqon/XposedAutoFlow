@@ -8,8 +8,8 @@ import java.lang.reflect.Modifier
  * 反射查找工具。
  *
  * 查找策略说明（对应 README「常见失败点与降级方案」）：
- * 1. 对系统私有类/方法，永远使用 [findClassIfExists] / [findMethodExactIfExists] /
- *    [hookAllMethodsSafe] 这类“存在才用”的入口，找不到只记日志，绝不抛异常。
+ * 1. 对系统私有类/方法，使用 [findClassIfExists] 和 [findMethodExactIfExists]，
+ *    找不到时由调用方处理。
  * 2. 对签名不确定的点，用 XposedBridge.hookAllMethods 按方法名挂全部重载，
  *    以适配 AOSP / MIUI / HyperOS 各版本签名差异。
  * 3. 多候选时按“优先级从高到低”依次尝试，第一个命中即注册（见各 Hook 注册器内注释）。
@@ -70,11 +70,6 @@ object Reflect {
         return runCatching {
             findFieldIfExists(target.javaClass, name)?.get(target)
         }.getOrNull()
-    }
-
-    fun getIntField(target: Any?, name: String, def: Int = Int.MIN_VALUE): Int {
-        val v = getField(target, name)
-        return if (v is Int) v else def
     }
 
     fun isStatic(f: Field): Boolean = Modifier.isStatic(f.modifiers)

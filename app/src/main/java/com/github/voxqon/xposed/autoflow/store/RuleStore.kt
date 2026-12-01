@@ -19,7 +19,11 @@ object RuleStore {
     const val KEY_SHELL = "allow_shell"
     const val KEY_FLOATING_BOTTOM_BAR = "floating_bottom_bar"
     const val KEY_NOTIFY_EXECUTION = "notify_execution"
+    const val KEY_AUTOMATION_PAUSED = "automation_paused"
     @Volatile private var context: Context? = null
+    @Volatile private var runBridge: android.os.IBinder? = null
+    private var automation = Automation(false, Long.MIN_VALUE)
+    data class Automation(val paused: Boolean, val changedAt: Long)
     @Volatile private var cache: List<Rule> = emptyList()
     private var lastJson: String? = null
     private var lastProbe = -1L
@@ -28,7 +32,14 @@ object RuleStore {
 
     fun initialize(context: Context) {
         this.context = context
+        runBridge = null
     }
+
+    fun installRunBridge(bridge: android.os.IBinder) { runBridge = bridge }
+
+    fun isModuleCaller(uid: Int): Boolean = runCatching {
+        context?.packageManager?.getApplicationInfo(MODULE_PKG, 0)?.uid == uid
+    }.getOrDefault(false)
 
     @Synchronized fun invalidate() {
         lastProbe = -1L
@@ -58,6 +69,16 @@ object RuleStore {
         val now = SystemClock.elapsedRealtime()
         if (lastProbe >= 0 && now - lastProbe in 0 until 1_000L) return cache
         lastProbe = now
+        return refresh(now) ?: cache
+    }
+
+    @Synchronized fun loadFresh(): List<Rule>? {
+        val now = SystemClock.elapsedRealtime()
+        lastProbe = now
+        return refresh(now)
+    }
+
+    private fun refresh(now: Long): List<Rule>? {
         runCatching {
             var data = snapshot() ?: error("Configuration provider unavailable")
             if (!data.getBoolean("initialized") && !legacyAttempted) {
@@ -82,13 +103,14 @@ object RuleStore {
                 cache = parsed
                 lastJson = json
             }
+            return cache
         }.onFailure {
             if (lastWarning < 0 || now - lastWarning >= 60_000L) {
                 lastWarning = now
                 XLog.w("Rules unavailable; retained previous configuration: ${it.message}")
             }
         }
-        return cache
+        return null
     }
 
     /** A failed fresh read must never reuse permission for a high-risk action. */
@@ -103,11 +125,23 @@ object RuleStore {
     fun notifyExecution(): Boolean =
         runCatching { settings()?.getBoolean("notifyExecution", true) ?: true }.getOrDefault(true)
 
-    private fun settings(): Bundle? {
+    @Synchronized fun automationSettings(): Automation {
+        runCatching { settings(register = true) }.getOrNull()?.let {
+            automation = Automation(it.getBoolean("automationPaused"), it.getLong("pauseChangedAt", Long.MIN_VALUE))
+        }
+        return automation
+    }
+
+    fun automationPaused(): Boolean = automationSettings().paused
+
+    private fun settings(register: Boolean = false): Bundle? {
         val ctx = context ?: return null
         val token = Binder.clearCallingIdentity()
         return try {
-            ctx.contentResolver.call(RuleConfigContract.URI, RuleConfigContract.GET_SETTINGS, null, null)
+            val extras = if (register) runBridge?.let { bridge ->
+                Bundle().apply { putBinder(RuleConfigContract.RUN_BINDER, bridge) }
+            } else null
+            ctx.contentResolver.call(RuleConfigContract.URI, RuleConfigContract.GET_SETTINGS, null, extras)
         } finally {
             Binder.restoreCallingIdentity(token)
         }

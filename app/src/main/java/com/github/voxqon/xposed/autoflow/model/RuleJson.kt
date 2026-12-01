@@ -60,14 +60,36 @@ object RuleJson {
         .put("param2", a.param2 ?: "")
         .put("delaySeconds", a.delaySeconds.coerceIn(0L, MAX_ACTION_DELAY_SECONDS))
         .apply { a.appName?.let { put("appName", it) } }
+        .apply { a.branch?.let { branch ->
+            put("condition", conditionToJson(branch.condition))
+            put("then", JSONArray().apply { branch.whenTrue.forEach { put(actionToJson(it)) } })
+            put("else", JSONArray().apply { branch.whenFalse.forEach { put(actionToJson(it)) } })
+        } }
 
-    fun actionFromJson(o: JSONObject): Action? {
+    fun actionFromJson(o: JSONObject): Action? = decodeAction(o, nested = false)
+
+    private fun decodeAction(o: JSONObject, nested: Boolean): Action? {
         val t = ActionType.fromCode(o.optString("type")) ?: return null
         val p = o.optString("param").takeIf { it.isNotEmpty() }
         val p2 = o.optString("param2").takeIf { it.isNotEmpty() }
         val appName = o.optString("appName").takeIf { it.isNotBlank() }
         val delaySeconds = o.optLong("delaySeconds", 0L).coerceIn(0L, MAX_ACTION_DELAY_SECONDS)
-        return Action(t, p, p2, appName, delaySeconds)
+        if (t != ActionType.IF_ELSE) return Action(t, p, p2, appName, delaySeconds)
+        if (nested) return null
+        // Keep an invalid branch as an inert step. Never choose "else" for malformed data.
+        val branch = runCatching {
+            val condition = requireNotNull(conditionFromJson(o.getJSONObject("condition")))
+            require(ActionBranch.validCondition(condition))
+            fun children(key: String): List<Action> {
+                val array = o.getJSONArray(key)
+                require(array.length() <= 100)
+                return (0 until array.length()).map { requireNotNull(decodeAction(array.getJSONObject(it), nested = true)) }
+            }
+            ActionBranch(condition, children("then"), children("else")).also {
+                require(it.whenTrue.isNotEmpty() || it.whenFalse.isNotEmpty())
+            }
+        }.getOrNull()
+        return Action(t, delaySeconds = delaySeconds, branch = branch)
     }
 
     fun ruleToJson(r: Rule): JSONObject = JSONObject()
@@ -84,9 +106,17 @@ object RuleJson {
         .put("cooldownSeconds", r.cooldownSeconds.coerceIn(0L, MAX_RULE_COOLDOWN_SECONDS))
         .put("allowedDaysMask", (r.allowedDaysMask and ALL_DAYS_MASK).takeIf { it != 0 } ?: ALL_DAYS_MASK)
         .put("scheduleMode", r.scheduleMode.code)
+        .put("ruleMode", r.mode.code)
+        .apply { r.group?.let { put("group", it) } }
+        .put("timerCatchUpMinutes", r.timerCatchUpMinutes)
+        .put("volumeArbitration", r.volumeArbitration)
+        .put("priority", r.priority)
 
     fun ruleFromJson(o: JSONObject): Rule? {
         val id = o.optString("id").takeIf { it.isNotBlank() && it.length <= 128 } ?: return null
+        // No field in legacy rules: even rules without exits used to stay active.
+        val mode = if (o.has("ruleMode")) RuleMode.fromCode(o.optString("ruleMode")) ?: return null
+            else RuleMode.STATEFUL
         val conditions = mutableListOf<Condition>()
         val actions = mutableListOf<Action>()
         val exitConditions = mutableListOf<Condition>()
@@ -127,6 +157,11 @@ object RuleJson {
                 .takeIf { it != 0 } ?: ALL_DAYS_MASK,
             scheduleMode = ScheduleMode.fromCode(o.optString("scheduleMode", ""))
                 ?: resolveScheduleMode(o.optInt("allowedDaysMask", ALL_DAYS_MASK)),
+            mode = mode,
+            group = o.optString("group").takeIf { it.isNotBlank() && it.length <= MAX_RULE_GROUP_LENGTH },
+            timerCatchUpMinutes = o.optInt("timerCatchUpMinutes").coerceIn(0, MAX_TIMER_CATCH_UP_MINUTES),
+            volumeArbitration = o.optBoolean("volumeArbitration"),
+            priority = o.optInt("priority").coerceIn(-MAX_RULE_PRIORITY, MAX_RULE_PRIORITY),
         )
     }
 

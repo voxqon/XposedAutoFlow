@@ -9,7 +9,7 @@
         <item name="colorOnPrimary">@android:color/white</item>
         <item name="colorOnSecondary">@android:color/white</item>
         <item name="colorError">@color/accent_danger</item>
-        <item name="android:statusBarColor">@color/bg_page</item>
+        <item name="android:statusBarColor">@color/card_bg</item>
         <item name="android:windowLightStatusBar">@bool/light_system_bars</item>
         <item name="android:windowBackground">@color/bg_page</item>
         <item name="android:navigationBarColor">@color/text_title</item>
@@ -34,15 +34,44 @@
     </style>
 
     <style name="ShapeAppearance.AutoTaskLite.Dialog" parent="ShapeAppearance.MaterialComponents.MediumComponent">
-        <item name="cornerSize">8dp</item>
+        <item name="cornerSize">14dp</item>
     </style>
 
     <style name="Widget.AutoTaskLite.TextInput" parent="Widget.MaterialComponents.TextInputLayout.OutlinedBox">
-        <item name="boxCornerRadiusTopStart">8dp</item>
-        <item name="boxCornerRadiusTopEnd">8dp</item>
-        <item name="boxCornerRadiusBottomStart">8dp</item>
-        <item name="boxCornerRadiusBottomEnd">8dp</item>
-        <item name="boxBackgroundColor">@color/card_bg</item>
+        <item name="boxCornerRadiusTopStart">10dp</item>
+        <item name="boxCornerRadiusTopEnd">10dp</item>
+        <item name="boxCornerRadiusBottomStart">10dp</item>
+        <item name="boxCornerRadiusBottomEnd">10dp</item>
+        <item name="boxBackgroundColor">@android:color/transparent</item>
+        <item name="boxStrokeColor">@color/divider_color</item>
+    </style>
+
+    <style name="Widget.AutoTaskLite.Card" parent="Widget.MaterialComponents.CardView">
+        <item name="cardBackgroundColor">@color/card_bg</item>
+        <item name="cardCornerRadius">12dp</item>
+        <item name="cardElevation">0dp</item>
+        <item name="strokeColor">@color/divider_color</item>
+        <item name="strokeWidth">1dp</item>
+    </style>
+
+    <style name="Widget.AutoTaskLite.Button.Primary" parent="Widget.MaterialComponents.Button">
+        <item name="android:minHeight">48dp</item>
+        <item name="cornerRadius">10dp</item>
+        <item name="android:insetTop">2dp</item>
+        <item name="android:insetBottom">2dp</item>
+    </style>
+
+    <style name="Widget.AutoTaskLite.Button.Outlined" parent="Widget.MaterialComponents.Button.OutlinedButton">
+        <item name="android:minHeight">48dp</item>
+        <item name="cornerRadius">10dp</item>
+        <item name="strokeColor">@color/divider_color</item>
+        <item name="android:insetTop">2dp</item>
+        <item name="android:insetBottom">2dp</item>
+    </style>
+
+    <style name="Widget.AutoTaskLite.Button.Text" parent="Widget.MaterialComponents.Button.TextButton">
+        <item name="android:minHeight">48dp</item>
+        <item name="cornerRadius">10dp</item>
     </style>
 
     <style name="Widget.AutoTaskLite.SectionTitle" parent="">
@@ -59,5 +88,13 @@
         <item name="android:layout_marginTop">4dp</item>
         <item name="android:textColor">@color/text_muted</item>
         <item name="android:textSize">13sp</item>
+    </style>
+
+    <style name="Widget.AutoTaskLite.FieldLabel" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">@color/text_title</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:textStyle">bold</item>
     </style>
 </resources>

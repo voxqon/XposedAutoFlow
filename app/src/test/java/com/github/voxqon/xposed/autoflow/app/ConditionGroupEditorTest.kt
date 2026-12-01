@@ -74,6 +74,7 @@ class ConditionGroupEditorTest {
             com.github.voxqon.xposed.autoflow.model.ActionType.WIFI.ordinal)
         shadowOf(Looper.getMainLooper()).idle()
         action.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        activity.useStatefulMode()
         activity.findViewById<View>(R.id.btnSave).performClick()
         val rule = AppPrefs.loadRules(activity).single()
         val expected = Condition(ConditionType.GROUP, children = listOf(

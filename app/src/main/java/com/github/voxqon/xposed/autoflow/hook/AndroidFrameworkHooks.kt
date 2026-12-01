@@ -3,6 +3,9 @@ package com.github.voxqon.xposed.autoflow.hook
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.os.Binder
+import com.github.voxqon.xposed.autoflow.model.ChinaHoliday
+import com.github.voxqon.xposed.autoflow.engine.RuntimeDiagnostics
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
@@ -70,12 +73,22 @@ object AndroidFrameworkHooks {
             else XLog.w("system context unavailable after retries: engine initialization degraded")
             return
         }
-        engine.recoverPersistedState()
         RuleStore.initialize(ctx)
-        com.github.voxqon.xposed.autoflow.model.ChinaHoliday.initialize(ctx)
+        engine.useRuntimeStorage(java.io.File("/data/system/autotasklite"))
+        engine.recoverPersistedState()
+        runCatching { RuleWakeAlarm(ctx, engine).register() }
+            .onFailure { XLog.w("Inexact timer wake unavailable: ${it.message}") }
+        engine.setDiagnosticsReporter { RuntimeDiagnostics.send(ctx, it) }
+        ChinaHoliday.initialize(ctx) { year ->
+            val token = Binder.clearCallingIdentity()
+            try {
+                requireNotNull(ctx.contentResolver.call(RuleConfigContract.HOLIDAYS_URI,
+                    RuleConfigContract.GET_HOLIDAYS, year.toString(), null)).getString("data")
+            } finally { Binder.restoreCallingIdentity(token) }
+        }
         runCatching {
             val info = ctx.packageManager.getApplicationInfo(RuleStore.MODULE_PKG, 0)
-            com.github.voxqon.xposed.autoflow.model.ChinaHoliday.setModuleApk(info.sourceDir)
+            ChinaHoliday.setModuleApk(info.sourceDir)
         }.onFailure {
             XLog.w("module apk path unavailable; holiday data falls back to calendar rules")
         }
@@ -83,11 +96,16 @@ object AndroidFrameworkHooks {
             ctx.contentResolver.registerContentObserver(RuleConfigContract.URI, false,
                 object : android.database.ContentObserver(mainHandler) {
                     override fun onChange(selfChange: Boolean) {
-                        RuleStore.invalidate()
-                        engine.post(com.github.voxqon.xposed.autoflow.engine.Event(EventTypes.TICK))
+                        engine.configurationChanged()
                     }
                 })
         }.onFailure { XLog.w("Rule change observer unavailable; heartbeat will refresh rules") }
+        runCatching {
+            ctx.contentResolver.registerContentObserver(RuleConfigContract.HOLIDAYS_URI, false,
+                object : android.database.ContentObserver(mainHandler) {
+                    override fun onChange(selfChange: Boolean) { engine.refreshHolidayData() }
+                })
+        }.onFailure { XLog.w("Holiday change observer unavailable; calendar cache expires automatically") }
         registerReceivers(ctx)
         registerObservers(ctx)
         seedConnectivity(ctx)

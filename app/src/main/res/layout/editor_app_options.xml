@@ -55,5 +55,5 @@
         android:layout_height="wrap_content"
         android:text="@string/geofence_map_retry"
         android:visibility="gone"
-        app:icon="@android:drawable/ic_popup_sync" />
+        app:icon="@drawable/ic_refresh" />
 </LinearLayout>

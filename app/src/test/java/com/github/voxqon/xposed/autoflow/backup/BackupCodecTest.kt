@@ -1,6 +1,7 @@
 package com.github.voxqon.xposed.autoflow.backup
 
 import com.github.voxqon.xposed.autoflow.model.Action
+import com.github.voxqon.xposed.autoflow.model.ActionBranch
 import com.github.voxqon.xposed.autoflow.model.ActionType
 import com.github.voxqon.xposed.autoflow.model.Condition
 import com.github.voxqon.xposed.autoflow.model.ConditionType
@@ -76,6 +77,28 @@ class BackupCodecTest {
     fun explicitlyEmptyRulesAreAValidBackup() {
         val data = BackupData(emptyList(), 0)
         assertEquals(data, BackupCodec.decode(BackupCodec.encode(data)))
+    }
+
+    @Test
+    fun newRuleFieldsRoundTripAndOldBackupsGetCompatibleDefaults() {
+        val branch = Action(ActionType.IF_ELSE, delaySeconds = 2, branch = ActionBranch(
+            Condition(ConditionType.SCREEN_ON),
+            listOf(Action(ActionType.RING_VOLUME, "45", delaySeconds = 3)),
+            listOf(Action(ActionType.CUSTOM_NOTIFICATION, "Title", "Body"))))
+        val modern = BackupData(listOf(rule.copy(actions = listOf(branch), group = "Home",
+            timerCatchUpMinutes = 10, volumeArbitration = true, priority = 24)), 200, listOf("Home", "Empty"))
+        val encoded = BackupCodec.encode(modern)
+        assertEquals(modern, BackupCodec.decode(encoded))
+        val malformed = JSONObject(encoded)
+        malformed.getJSONArray("rules").getJSONObject(0).getJSONArray("actions").getJSONObject(0)
+            .getJSONArray("then").getJSONObject(0).put("type", ActionType.IF_ELSE.code)
+        assertThrows(IllegalArgumentException::class.java) { BackupCodec.decode(malformed.toString()) }
+
+        val old = JSONObject(BackupCodec.encode(BackupData(listOf(rule), 200)))
+        old.remove("groups")
+        val oldRule = old.getJSONArray("rules").getJSONObject(0)
+        listOf("group", "timerCatchUpMinutes", "volumeArbitration", "priority").forEach(oldRule::remove)
+        assertEquals(BackupData(listOf(rule), 200), BackupCodec.decode(old.toString()))
     }
 
     @Test

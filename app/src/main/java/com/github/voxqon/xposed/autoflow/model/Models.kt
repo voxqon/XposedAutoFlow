@@ -88,6 +88,10 @@ enum class ActionType(val code: String, val label: String, val paramHint: String
     PLAY_SOUND("play_sound", "播放声音", "选择声音和播放时长"),
     VIBRATE("vibrate", "振动", "持续毫秒数，1-10000"),
     MEDIA_VOLUME("media_volume", "设置媒体音量", "音量百分比，0-100"),
+    ALARM_VOLUME("alarm_volume", "设置闹钟音量", "音量百分比，0-100"),
+    RING_VOLUME("ring_volume", "设置铃声音量", "音量百分比，0-100"),
+    CUSTOM_NOTIFICATION("custom_notification", "发送自定义通知", "通知标题"),
+    IF_ELSE("if_else", "如果／否则", null),
     SYSTEM_ALARM("system_alarm", "调用系统闹钟（一次性）", null);
 
     val isSwitchAction: Boolean
@@ -96,6 +100,9 @@ enum class ActionType(val code: String, val label: String, val paramHint: String
 
     val isAppAction: Boolean
         get() = this == OPEN_APP || this == KILL_BACKGROUND_APP || this == CLOSE_APP
+
+    val isVolumeAction: Boolean
+        get() = this == MEDIA_VOLUME || this == ALARM_VOLUME || this == RING_VOLUME
 
     companion object {
         fun fromCode(code: String): ActionType? = entries.firstOrNull { it.code == code }
@@ -109,6 +116,15 @@ enum class TriggerMode(val code: String, val label: String) {
 
     companion object {
         fun fromCode(code: String): TriggerMode? = entries.firstOrNull { it.code == code }
+    }
+}
+
+enum class RuleMode(val code: String, val label: String) {
+    ONE_SHOT("one_shot", "一次性规则"),
+    STATEFUL("stateful", "状态型规则");
+
+    companion object {
+        fun fromCode(code: String): RuleMode? = entries.firstOrNull { it.code == code }
     }
 }
 
@@ -146,13 +162,37 @@ data class Action(
     val param2: String? = null,
     val appName: String? = null,
     val delaySeconds: Long = 0L,
+    val branch: ActionBranch? = null,
 )
+
+data class ActionBranch(val condition: Condition, val whenTrue: List<Action>, val whenFalse: List<Action>) {
+    companion object {
+        fun supports(type: ConditionType) = type !in setOf(
+            ConditionType.APP_LEFT, ConditionType.APP_COLD_START, ConditionType.APP_KILLED,
+            ConditionType.TIMER, ConditionType.GROUP, ConditionType.GEOFENCE,
+            ConditionType.WIFI_SSID, ConditionType.BT_DEVICE,
+        )
+
+        fun validCondition(condition: Condition) = supports(condition.type) && when (condition.type) {
+            ConditionType.APP_FOREGROUND, ConditionType.APP_NOT_FOREGROUND -> !condition.param.isNullOrBlank()
+            ConditionType.TIME_RANGE -> TimeRangeSpec.parse(condition.param) != null && TimeRangeSpec.isValidMode(condition.param2)
+            ConditionType.BATTERY_ABOVE, ConditionType.BATTERY_BELOW -> condition.param?.toIntOrNull() in 0..100
+            ConditionType.SCREEN_ON_FOR, ConditionType.SCREEN_OFF_FOR ->
+                condition.param?.toLongOrNull()?.let { it in 0..Long.MAX_VALUE / 60_000 } == true
+            else -> !condition.type.isSwitchCondition || condition.param == null ||
+                condition.param in (if (condition.type == ConditionType.ROTATION_LOCKED)
+                    setOf("locked", "unlocked", "any") else setOf("on", "off", "any"))
+        }
+    }
+}
+
+fun Action.leaves(): List<Action> = branch?.let { it.whenTrue + it.whenFalse } ?: listOf(this)
 
 /**
  * 规则结构体：
  * - 时间范围始终限制触发；其余 conditions 按 triggerMode 组合，至少一个必须由本次事件新满足；
  * - exitConditions 之间为“或”关系：任一满足即执行 restoreActions 并回到未触发状态。
- * - cooldownSeconds 限制规则退出后再次触发的最短间隔，0 表示关闭；
+ * - cooldownSeconds 从触发开始计时，限制再次触发的最短间隔，0 表示关闭；
  * - allowedDaysMask 使用周一至周日的低 7 位限制触发日期，旧规则默认每天。
  */
 data class Rule(
@@ -169,8 +209,16 @@ data class Rule(
     val cooldownSeconds: Long = 0L,
     val allowedDaysMask: Int = ALL_DAYS_MASK,
     val scheduleMode: ScheduleMode = ScheduleMode.EVERYDAY,
+    val mode: RuleMode = RuleMode.STATEFUL,
+    val group: String? = null,
+    val timerCatchUpMinutes: Int = 0,
+    val volumeArbitration: Boolean = false,
+    val priority: Int = 0,
 )
 
+const val MAX_TIMER_CATCH_UP_MINUTES = 120
+const val MAX_RULE_PRIORITY = 100
+const val MAX_RULE_GROUP_LENGTH = 60
 const val MAX_RULE_COOLDOWN_SECONDS = 604_800L
 const val MAX_ACTION_DELAY_SECONDS = 604_800L
 const val ALL_DAYS_MASK = 0b1111111

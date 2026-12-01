@@ -29,6 +29,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -59,6 +60,10 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
     /** ruleId -> 已捕获原值列表，用于退出恢复。 */
     private val captured = HashMap<String, MutableList<Captured>>()
     private val pendingRuns = ConcurrentHashMap<String, () -> Unit>()
+    private val volumeArbitrator = VolumeArbitrator(contextProvider)
+    internal fun updateRuleOrder(rules: List<Rule>) = volumeArbitrator.updateOrder(rules)
+    internal fun enableVolumeJournal(directory: File) = volumeArbitrator.useJournal(directory)
+    internal fun isPending(ruleId: String) = pendingRuns.containsKey(ruleId)
 
     data class Captured(val action: Action, val original: String?)
 
@@ -70,9 +75,16 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
 
     // ---------------------------------------------------------------- entry
 
+    fun executeSkipped(id: String, name: String, phase: String, reason: String) {
+        ExecutionLogBridge.record(contextProvider(), ExecutionLog(ruleId = id, ruleName = name, phase = phase,
+            reason = reason, steps = listOf(ExecutionStep(phase, ExecutionStatus.SKIPPED, reason))))
+    }
+
     fun executeLogged(rule: Rule, phase: String, reason: String, actions: List<Action>,
         capture: Boolean, restoreCaptured: Boolean = false,
-        actionHandler: Handler? = null, onDispatched: () -> Unit = {}) {
+        actionHandler: Handler? = null, awaitResults: Boolean = false,
+        branchState: (com.github.voxqon.xposed.autoflow.model.Condition) -> Boolean? = { null },
+        onDispatched: () -> Unit = {}) {
         pendingRuns.remove(rule.id)?.invoke()
         val started = android.os.SystemClock.elapsedRealtime()
         val base = ExecutionLog(ruleId = rule.id, ruleName = rule.name, phase = phase,
@@ -83,8 +95,10 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
             NotificationHelper.cancel(contextProvider(), rule.id)
         }
         val lock = Any()
+        val queue = actions.toMutableList()
         val steps = actions.map { ExecutionStep(it.logName(), ExecutionStatus.SUBMITTED, "等待执行") }
             .toMutableList()
+        if (restoreCaptured && rule.volumeArbitration) steps.addAll(volumeArbitrator.release(rule))
         var ready = false
         var dispatched = false
         var notified = false
@@ -125,17 +139,34 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
         }
         if (actions.isNotEmpty()) pendingRuns[rule.id] = cancelRun
         if (!capture) ConnectionActions.cancelRule(rule.id)
-        fun execute(index: Int, action: Action) {
+        fun execute(index: Int, action: Action, resume: () -> Unit): Boolean {
             val step = runCatching {
+                val arbitrated = rule.volumeArbitration && rule.mode == com.github.voxqon.xposed.autoflow.model.RuleMode.STATEFUL
+                if (arbitrated && action.type.isVolumeAction) {
+                    if (restoreCaptured) return@runCatching ExecutionStep(action.logName(), ExecutionStatus.SKIPPED,
+                        "音量由仲裁流程接管或恢复")
+                    val percent = action.param?.toIntOrNull()?.takeIf { it in 0..100 }
+                        ?: return@runCatching ExecutionStep(action.logName(), ExecutionStatus.FAILED, "参数错误：音量应为 0–100")
+                    return@runCatching volumeArbitrator.apply(rule, action.type, percent)
+                }
                 executeOne(rule.id, action, capture, rule.name) { status, message ->
                     update(index, ExecutionStep(action.logName(), status, message))
+                    if (awaitResults) (actionHandler ?: delayedActions).post { resume() }
                 }
             }.getOrElse {
                 XLog.e("action ${action.type.code} failed (degraded)", it)
+                val cause = (it as? InvocationTargetException)?.targetException ?: it
+                val raw = cause.message ?: cause.javaClass.simpleName
+                val detail = when (cause) {
+                    is SecurityException -> "权限不足：$raw"
+                    is NoSuchMethodException, is NoSuchFieldException, is NoSuchMethodError -> "系统接口不可用：$raw"
+                    else -> raw
+                }
                 ExecutionStep(action.logName(), ExecutionStatus.FAILED,
-                    it.cause?.message ?: it.message ?: it.javaClass.simpleName)
+                    detail)
             }
             update(index, step)
+            return step.status == ExecutionStatus.SUBMITTED
         }
         var index = 0
         fun continueRun(delayElapsed: Boolean = false) {
@@ -143,8 +174,8 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
                 if (cancelled) return
                 callback = null
                 var skipDelay = delayElapsed
-                while (index < actions.size) {
-                    val action = actions[index]
+                while (index < queue.size) {
+                    val action = queue[index]
                     if (!skipDelay && action.delaySeconds > 0) {
                         scheduler = actionHandler ?: delayedActions
                         steps[index] = steps[index].copy(detail = "执行前等待 ${action.delaySeconds} 秒")
@@ -154,8 +185,30 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
                         publish()
                         return
                     }
-                    execute(index, action)
-                    index++
+                    if (action.type == ActionType.IF_ELSE) {
+                        val branch = action.branch
+                        val state = branch?.condition
+                            ?.takeIf { com.github.voxqon.xposed.autoflow.model.ActionBranch.validCondition(it) }
+                            ?.let { runCatching { branchState(it) }.getOrNull() }
+                        val selected = when (state) {
+                            true -> branch.whenTrue
+                            false -> branch.whenFalse
+                            null -> emptyList()
+                        }.filter { it.type != ActionType.IF_ELSE }
+                        steps[index] = ExecutionStep(action.logName(),
+                            if (state == null) ExecutionStatus.SKIPPED else ExecutionStatus.SUCCESS,
+                            when (state) {
+                                true -> "条件满足，执行如果分支"
+                                false -> "条件不满足，执行否则分支"
+                                null -> "当前状态未知或条件无效，已跳过分支"
+                            })
+                        index++
+                        queue.addAll(index, selected)
+                        steps.addAll(index, selected.map { ExecutionStep(it.logName(), ExecutionStatus.SUBMITTED, "等待执行") })
+                    } else if (execute(index++, action) { continueRun() } && awaitResults) {
+                        publish()
+                        return
+                    }
                     skipDelay = false
                 }
                 if (restoreCaptured) steps.addAll(restoreAll(rule.id))
@@ -219,6 +272,10 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
 
     /** Restore snapshots left by an interrupted system_server process. */
     fun restorePersistedAll() {
+        val volumeSteps = volumeArbitrator.recover()
+        if (volumeSteps.isNotEmpty()) ExecutionLogBridge.record(contextProvider(),
+            ExecutionLog(ruleId = "volume-arbitration", ruleName = "音量仲裁", phase = "重启恢复",
+                reason = "检查系统重启前的音量", steps = volumeSteps))
         RestoreStore.ruleIds().forEach { id ->
             val start = android.os.SystemClock.elapsedRealtime()
             val results = restoreFromPersisted(id)
@@ -265,6 +322,20 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
             XLog.w("SHELL action blocked: allow_shell=false (高风险动作默认关闭)")
             return ExecutionStep(a.logName(), ExecutionStatus.SKIPPED, "Shell 高权限动作开关未开启")
         }
+        if (a.type.isVolumeAction) {
+            val percent = a.param?.toIntOrNull()?.takeIf { it in 0..100 }
+                ?: return ExecutionStep(a.logName(), ExecutionStatus.FAILED, "参数错误：音量应为 0–100")
+            val audio = VolumeSetting(ctx, a.type)
+            val original = if (restore) audio.read() else null
+            audio.write(audio.index(percent))
+            original?.let { rememberOriginal(ruleId, a, it.toString()) }
+            return ExecutionStep(a.logName(), ExecutionStatus.SUCCESS, "已写入并校验音量")
+        }
+        if (a.type == ActionType.CUSTOM_NOTIFICATION) {
+            val failure = NotificationHelper.custom(ctx, a.param, a.param2)
+            return ExecutionStep(a.logName(), if (failure == null) ExecutionStatus.SUCCESS else ExecutionStatus.FAILED,
+                failure ?: "模块已发送通知")
+        }
         if (restore) captureOriginal(ruleId, a, ctx)
         if (a.type == ActionType.SYSTEM_ALARM) {
             return SystemAlarmAction.execute(ctx, ruleName).copy(name = a.logName())
@@ -307,7 +378,9 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
             ActionType.START_SERVICE -> startService(ctx, a.param)
             ActionType.PLAY_SOUND, ActionType.SYSTEM_ALARM -> false
             ActionType.VIBRATE -> vibrate(ctx, a.param)
-            ActionType.MEDIA_VOLUME -> setMediaVolume(ctx, a.param)
+            ActionType.MEDIA_VOLUME, ActionType.ALARM_VOLUME, ActionType.RING_VOLUME,
+            ActionType.CUSTOM_NOTIFICATION -> error("Action already handled")
+            ActionType.IF_ELSE -> false
         }
         return ExecutionStep(a.logName(), if (ok) ExecutionStatus.SUCCESS else ExecutionStatus.FAILED,
             if (!ok) "执行失败或系统不支持，请检查参数、权限及系统日志"
@@ -338,15 +411,16 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
             }
             ActionType.DND -> readGlobalInt(ctx, "zen_mode").takeIf { it >= 0 }?.toString()
             ActionType.INCOGNITO -> readSecureInt(ctx, "incognito_mode_enabled").takeIf { it >= 0 }?.toString()
-            ActionType.MEDIA_VOLUME -> (ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
-                ?.getStreamVolume(AudioManager.STREAM_MUSIC)?.toString()
             else -> null
         }
-        if (original != null) {
-            synchronized(captured) {
-                captured.getOrPut(ruleId) { mutableListOf() }.add(Captured(a, original))
-            }
-            RestoreStore.save(ruleId, synchronized(captured) { captured[ruleId] })
+        if (original != null) rememberOriginal(ruleId, a, original)
+    }
+
+    private fun rememberOriginal(ruleId: String, action: Action, original: String) {
+        synchronized(captured) {
+            val items = captured.getOrPut(ruleId) { mutableListOf() }
+            items.add(Captured(action, original))
+            RestoreStore.save(ruleId, items)
         }
     }
 
@@ -402,11 +476,9 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
                     ?: invertCurrent(a, readSecureInt(ctx, "incognito_mode_enabled"), enabledVal = 1, disabledVal = 0)
                 v != null && writeSecureInt(ctx, "incognito_mode_enabled", v)
             }
-            ActionType.MEDIA_VOLUME -> {
-                val manager = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+            ActionType.MEDIA_VOLUME, ActionType.ALARM_VOLUME, ActionType.RING_VOLUME -> {
                 val volume = orig?.toIntOrNull() ?: return false
-                manager.setStreamVolume(AudioManager.STREAM_MUSIC,
-                    volume.coerceIn(0, manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)), 0)
+                VolumeSetting(ctx, a.type).write(volume)
                 true
             }
             else -> true
@@ -437,15 +509,6 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
         val vibrator = ctx?.getSystemService(Vibrator::class.java)?.takeIf { it.hasVibrator() } ?: return false
         vibrator.vibrate(VibrationEffect.createOneShot(duration, VibrationEffect.DEFAULT_AMPLITUDE))
         return true
-    }
-
-    private fun setMediaVolume(ctx: Context?, value: String?): Boolean {
-        val percent = value?.toIntOrNull()?.takeIf { it in 0..100 } ?: return false
-        val manager = ctx?.getSystemService(AudioManager::class.java) ?: return false
-        val max = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        val volume = kotlin.math.round(max * percent / 100.0).toInt()
-        manager.setStreamVolume(AudioManager.STREAM_MUSIC, volume, 0)
-        return manager.getStreamVolume(AudioManager.STREAM_MUSIC) == volume
     }
 
     private fun openApp(ctx: Context?, pkg: String?): Boolean {

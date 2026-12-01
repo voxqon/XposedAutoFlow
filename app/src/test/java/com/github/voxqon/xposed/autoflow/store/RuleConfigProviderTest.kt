@@ -90,6 +90,23 @@ class RuleConfigProviderTest {
         }
     }
 
+    @Test fun manualRunRejectsUntrustedCallersAndExtraPayload() {
+        val provider = provider()
+        try {
+            for (uid in listOf(42_000, Process.SYSTEM_UID)) {
+                ShadowBinder.setCallingUid(uid)
+                assertThrows(SecurityException::class.java) {
+                    provider.call(RuleConfigContract.MANUAL_RUN, "private", null)
+                }
+            }
+        } finally {
+            ShadowBinder.setCallingUid(Process.myUid())
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            provider.call(RuleConfigContract.MANUAL_RUN, "private", Bundle().apply { putString("action", "extra") })
+        }
+    }
+
     @Test(timeout = 10000) fun runtimeRetainsGoodRulesOnMalformedDataButAcceptsSavedEmptyList() {
         org.robolectric.Shadows.shadowOf(app.contentResolver).registerInputStreamSupplier(RuleConfigContract.URI) {
             java.io.ByteArrayInputStream(AppPrefs.configurationSnapshot(app).toByteArray(Charsets.UTF_8))

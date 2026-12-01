@@ -13,6 +13,7 @@ import java.io.FileNotFoundException
 
 /** Read-only private configuration bridge; legacy data is accepted only before local writes. */
 class RuleConfigProvider : ContentProvider() {
+    @Volatile private var runBridge: android.os.Messenger? = null
     override fun onCreate() = true
 
     private fun enforceCaller() {
@@ -38,12 +39,46 @@ class RuleConfigProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         enforceCaller()
+        if (method == RuleConfigContract.MANUAL_RUN) {
+            if (Binder.getCallingUid() != Process.myUid()) throw SecurityException("Only the module can request a manual run")
+            val id = requireNotNull(arg).also { require(Regex("[A-Za-z0-9_-]{1,128}").matches(it)) }
+            require(extras == null || extras.isEmpty)
+            val ctx = requireNotNull(context)
+            val message = if (AppPrefs.automationPaused(ctx)) "自动化已暂停"
+            else runCatching {
+                val engine = checkNotNull(runBridge) { "规则引擎尚未连接，请稍后重试" }
+                val token = Binder.clearCallingIdentity()
+                try {
+                    engine.send(android.os.Message.obtain().apply {
+                        data = Bundle().apply { putString("id", id) }
+                    })
+                } finally { Binder.restoreCallingIdentity(token) }
+                "已提交，结果见执行日志"
+            }.getOrElse { it.message ?: "无法联系规则引擎" }
+            return Bundle().apply { putString("message", message) }
+        }
+        if (method == RuleConfigContract.REPORT_DIAGNOSTICS) {
+            if (Binder.getCallingUid() != Process.SYSTEM_UID) throw SecurityException("Only the engine can report runtime data")
+            val json = requireNotNull(extras?.getString("json"))
+            require(json.length <= 160_000)
+            DiagnosticsUi.receive(json)
+            return Bundle.EMPTY
+        }
         if (method == RuleConfigContract.GET_SETTINGS) {
             val ctx = requireNotNull(context)
+            if (Binder.getCallingUid() == Process.SYSTEM_UID) {
+                extras?.getBinder(RuleConfigContract.RUN_BINDER)?.let { runBridge = android.os.Messenger(it) }
+            }
             return Bundle().apply {
                 putBoolean("floatingBottomBar", AppPrefs.floatingBottomBar(ctx))
                 putBoolean("notifyExecution", AppPrefs.notifyExecution(ctx))
+                putBoolean("automationPaused", AppPrefs.automationPaused(ctx))
+                putLong("pauseChangedAt", AppPrefs.pauseChangedAt(ctx))
             }
+        }
+        if (method == RuleConfigContract.GET_HOLIDAYS) {
+            val year = requireNotNull(arg?.toIntOrNull()).also { require(it in 2000..2199) }
+            return Bundle().apply { putString("data", HolidayUpdates.read(requireNotNull(context), year)) }
         }
         require(method == RuleConfigContract.IMPORT_LEGACY)
         val imported = AppPrefs.importLegacy(requireNotNull(context), extras?.getString("rules"))

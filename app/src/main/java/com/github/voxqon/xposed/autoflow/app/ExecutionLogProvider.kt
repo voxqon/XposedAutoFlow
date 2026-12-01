@@ -35,6 +35,13 @@ class ExecutionLogProvider : ContentProvider() {
         require(method == ExecutionNotificationContract.METHOD)
         val token = Binder.clearCallingIdentity()
         try {
+            if (arg == "custom") {
+                val data = requireNotNull(extras)
+                return Bundle().apply {
+                    putString("failure", ExecutionNotifications.custom(requireNotNull(context),
+                        data.getString("title"), data.getString("body")))
+                }
+            }
             ExecutionNotifications.receive(requireNotNull(context), arg, requireNotNull(extras))
             return Bundle.EMPTY
         } finally {

@@ -84,4 +84,28 @@ class ExecutionNotificationsTest {
         assertNull(shadowOf(reopened.get()).lastRequestedPermission)
         reopened.pause().stop().destroy()
     }
+
+    @Test
+    @Config(sdk = [34])
+    fun customActionReportsPermissionAndChannelFailuresIndependentlyOfResultNotifications() {
+        val app = RuntimeEnvironment.getApplication()
+        val provider = Robolectric.buildContentProvider(ExecutionLogProvider::class.java).create().get()
+        ShadowContentResolver.registerProviderInternal(ExecutionNotificationContract.URI.authority, provider)
+        val executor = com.github.voxqon.xposed.autoflow.engine.ActionExecutor { app }
+        val action = com.github.voxqon.xposed.autoflow.model.Action(
+            com.github.voxqon.xposed.autoflow.model.ActionType.CUSTOM_NOTIFICATION, "Title", "Body")
+        fun run() = executor.executeAll("notification", listOf(action), false).single()
+        shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        assertEquals(ExecutionStatus.FAILED, run().status)
+        assertTrue(run().detail.contains("权限"))
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        AppPrefs.setNotifyExecution(app, false)
+        assertEquals(ExecutionStatus.SUCCESS, run().status)
+        val manager = app.getSystemService(NotificationManager::class.java)
+        manager.deleteNotificationChannel(ExecutionNotifications.CUSTOM_CHANNEL)
+        manager.createNotificationChannel(android.app.NotificationChannel(
+            ExecutionNotifications.CUSTOM_CHANNEL, "Custom", NotificationManager.IMPORTANCE_NONE))
+        assertEquals(ExecutionStatus.FAILED, run().status)
+        assertTrue(run().detail.contains("渠道"))
+    }
 }

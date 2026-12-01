@@ -14,8 +14,8 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:minHeight="52dp"
-        app:cornerRadius="8dp"
-        app:icon="@android:drawable/ic_menu_recent_history" />
+        app:cornerRadius="10dp"
+        app:icon="@drawable/ic_clock" />
 
     <com.google.android.material.button.MaterialButton
         android:id="@+id/dialogTimeRangeEnd"
@@ -23,8 +23,8 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:minHeight="52dp"
-        app:cornerRadius="8dp"
-        app:icon="@android:drawable/ic_menu_recent_history" />
+        app:cornerRadius="10dp"
+        app:icon="@drawable/ic_clock" />
 
     <RadioGroup
         android:id="@+id/dialogTimeRangeMode"

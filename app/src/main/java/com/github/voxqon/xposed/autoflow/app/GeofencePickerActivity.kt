@@ -65,7 +65,7 @@ import kotlin.math.roundToLong
 class GeofencePickerActivity : AppCompatActivity() {
     private lateinit var map: MapView
     private lateinit var boundary: Polygon
-    private lateinit var marker: Marker
+    private lateinit var geofencePin: Marker
     private lateinit var radiusEdit: EditText
     private lateinit var radiusLayout: TextInputLayout
     private lateinit var slider: Slider
@@ -119,6 +119,7 @@ class GeofencePickerActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AppPrefs.applyNightMode(this)
         super.onCreate(savedInstanceState)
         configureMapCache()
         setContentView(R.layout.activity_geofence_picker)
@@ -241,13 +242,17 @@ class GeofencePickerActivity : AppCompatActivity() {
                 true
             }
         }
-        marker = Marker(map).apply {
-            icon = ContextCompat.getDrawable(this@GeofencePickerActivity, R.drawable.ic_geofence_pin)
-            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+        geofencePin = object : Marker(map) {
+            override fun setDefaultIcon() {
+                // Marker initializes mResources before calling this from its constructor.
+                mIcon = mResources.getDrawable(R.drawable.ic_geofence_pin, null)
+                setAnchor(ANCHOR_CENTER, ANCHOR_BOTTOM)
+            }
+        }.apply {
             setOnMarkerClickListener { _, _ -> true }
         }
         map.overlays.add(boundary)
-        map.overlays.add(marker)
+        map.overlays.add(geofencePin)
         val camera = if (state != null) {
             GeoPoint(state.getDouble(STATE_MAP_LAT), state.getDouble(STATE_MAP_LON))
         } else selectedPoint ?: GeoPoint(35.0, 105.0)
@@ -436,14 +441,15 @@ class GeofencePickerActivity : AppCompatActivity() {
 
     private fun updateSelection() {
         val point = selectedPoint
+        findViewById<View?>(R.id.textMapTapHint)?.visibility = if (point == null) View.VISIBLE else View.GONE
         findViewById<TextView>(R.id.textSelectedPlace).text = selectedName
             ?: getString(if (point == null) R.string.geofence_no_place else R.string.geofence_map_place)
         findViewById<TextView>(R.id.textSelectedCoordinates).apply {
             text = point?.let { String.format(Locale.ROOT, "%.6f, %.6f", it.latitude, it.longitude) }.orEmpty()
             visibility = if (point == null) View.GONE else View.VISIBLE
         }
-        marker.isEnabled = point != null
-        point?.let { marker.position = it }
+        geofencePin.isEnabled = point != null
+        point?.let { geofencePin.position = it }
         updateBoundary()
     }
 

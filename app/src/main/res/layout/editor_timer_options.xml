@@ -15,8 +15,12 @@
         android:layout_height="wrap_content"
         android:minHeight="52dp"
         android:text="@string/timer_time_value_default"
-        app:cornerRadius="8dp"
-        app:icon="@android:drawable/ic_menu_recent_history" />
+        app:cornerRadius="10dp"
+        app:icon="@drawable/ic_clock" />
+
+    <TextView
+        style="@style/Widget.AutoTaskLite.SectionHint"
+        android:text="引擎约每 30 秒检查一次。设备休眠可能延迟检查或错过该分钟，不保证准点执行。" />
 
     <RadioGroup
         android:id="@+id/dialogTimerDays"

@@ -30,18 +30,25 @@ object ConditionEvaluator {
         s: StateStore,
         now: Long,
         wallTimeMillis: Long = System.currentTimeMillis(),
+        timerMatches: ((Condition) -> Boolean)? = null,
+        canBeFresh: (Condition) -> Boolean = { true },
     ): Boolean {
         if (conditions.isEmpty()) return false
         // Time windows are mandatory gates even when event conditions use ANY.
         val ranges = conditions.filter { it.type == ConditionType.TIME_RANGE }
         if (ranges.any { !stateSatisfied(it, s, now, wallTimeMillis) }) return false
         val eventConditions = conditions.filter { it.type != ConditionType.TIME_RANGE }
-        if (eventConditions.isEmpty()) return ranges.isNotEmpty() && e.type == EventTypes.TICK
+        if (eventConditions.isEmpty()) return ranges.isNotEmpty() && e.type == EventTypes.TICK && ranges.any(canBeFresh)
+        fun satisfied(condition: Condition): Boolean = when {
+            condition.type == ConditionType.GROUP -> condition.children.any(::satisfied)
+            condition.type == ConditionType.TIMER && timerMatches != null -> timerMatches(condition)
+            else -> satisfiedForCurrentEvent(condition, e, s, now, wallTimeMillis)
+        }
         var hasFreshCondition = false
         for (condition in eventConditions) {
-            val satisfied = satisfiedForCurrentEvent(condition, e, s, now, wallTimeMillis)
-            if (!satisfied && mode == TriggerMode.ALL) return false
-            if (satisfied && freshSatisfied(condition, e, s, now, wallTimeMillis)) {
+            val matches = satisfied(condition)
+            if (!matches && mode == TriggerMode.ALL) return false
+            if (matches && condition.leaves().any { satisfied(it) && freshFor(it, e) && canBeFresh(it) }) {
                 if (mode == TriggerMode.ANY) return true
                 hasFreshCondition = true
             }
@@ -114,6 +121,8 @@ object ConditionEvaluator {
             GeofenceSpec.directionMatches(c.param2, e.value)
     }
 
+    internal fun relevant(c: Condition, event: Event): Boolean = eventMatches(c, event)
+
     private fun matchesConnectionMode(want: String?, actual: String?): Boolean = when ((want ?: "any").lowercase()) {
         "connect" -> actual == "connect"
         "disconnect" -> actual == "disconnect"
@@ -144,13 +153,6 @@ object ConditionEvaluator {
         isEventOnly(c) -> eventMatches(c, e)
         else -> stateSatisfied(c, s, now, wallTimeMillis)
     }
-
-    private fun freshSatisfied(c: Condition, e: Event, s: StateStore, now: Long, wallTime: Long): Boolean =
-        if (c.type == ConditionType.GROUP) {
-            c.children.any {
-                satisfiedForCurrentEvent(it, e, s, now, wallTime) && freshFor(it, e)
-            }
-        } else freshFor(c, e)
 
     /** 条件是否由当前事件“新近满足”。持续型条件（tick 驱动）在满足瞬间为 fresh。 */
     fun freshFor(c: Condition, e: Event): Boolean {

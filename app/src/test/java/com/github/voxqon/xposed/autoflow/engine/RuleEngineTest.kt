@@ -5,9 +5,11 @@ import android.os.HandlerThread
 import com.github.voxqon.xposed.autoflow.app.AppPrefs
 import com.github.voxqon.xposed.autoflow.model.Action
 import com.github.voxqon.xposed.autoflow.model.ActionType
+import com.github.voxqon.xposed.autoflow.model.ChinaHoliday
 import com.github.voxqon.xposed.autoflow.model.Condition
 import com.github.voxqon.xposed.autoflow.model.ConditionType
 import com.github.voxqon.xposed.autoflow.model.Rule
+import com.github.voxqon.xposed.autoflow.model.RuleMode
 import com.github.voxqon.xposed.autoflow.store.RuleConfigContract
 import com.github.voxqon.xposed.autoflow.store.RuleStore
 import org.junit.After
@@ -27,6 +29,7 @@ class RuleEngineTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private lateinit var engine: RuleEngine
     private lateinit var thread: HandlerThread
+    private var wallTime: Long? = null
 
     private fun rule(actions: List<Action>, restores: List<Action> = emptyList()) = Rule(
         "engine test", "Test", true, listOf(Condition(ConditionType.SCREEN_ON)), actions,
@@ -39,7 +42,7 @@ class RuleEngineTest {
             AppPrefs.configurationSnapshot(app).byteInputStream()
         }
         RuleStore.initialize(app)
-        engine = RuleEngine(StateStore(), ActionExecutor { app })
+        engine = RuleEngine(StateStore(), ActionExecutor { app }) { wallTime ?: System.currentTimeMillis() }
         thread = RuleEngine::class.java.getDeclaredField("engineThread").apply { isAccessible = true }
             .get(engine) as HandlerThread
     }
@@ -61,11 +64,156 @@ class RuleEngineTest {
     }
 
     private fun event(type: String, value: String? = null) {
-        engine.post(Event(type, value = value))
+        val signal = value ?: when (type) {
+            EventTypes.SCREEN_ON -> "on"
+            EventTypes.SCREEN_OFF -> "off"
+            else -> null
+        }
+        engine.post(Event(type, value = signal))
         shadowOf(thread.looper).idle()
     }
 
     private fun broadcasts(action: String) = shadowOf(app).broadcastIntents.count { it.action == action }
+
+    @Test
+    fun oneShotKeepsChangesAndCanRunAgainAfterFailureAndCooldown() {
+        val audio = app.getSystemService(AudioManager::class.java)
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, 3, 0)
+        val once = rule(listOf(Action(ActionType.MEDIA_VOLUME, "invalid"),
+            Action(ActionType.MEDIA_VOLUME, "100"), Action(ActionType.BROADCAST, "test.once")))
+            .copy(mode = RuleMode.ONE_SHOT, exitConditions = emptyList(), cooldownSeconds = 5)
+        start(once)
+        event(EventTypes.SCREEN_ON, "on")
+        event(EventTypes.SCREEN_ON, "on")
+        event(EventTypes.SCREEN_OFF, "off")
+        event(EventTypes.SCREEN_ON, "on")
+        assertEquals(1, broadcasts("test.once"))
+        shadowOf(thread.looper).idleFor(Duration.ofSeconds(5))
+        event(EventTypes.SCREEN_OFF, "off")
+        event(EventTypes.SCREEN_ON, "on")
+        assertEquals(2, broadcasts("test.once"))
+        save(listOf(once.copy(enabled = false)))
+        event(EventTypes.TICK)
+        assertEquals(audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), audio.getStreamVolume(AudioManager.STREAM_MUSIC))
+    }
+
+    @Test
+    fun oneShotWaitsForDelayAndDisablingCancelsUnstartedActions() {
+        val once = rule(listOf(Action(ActionType.BROADCAST, "test.started"),
+            Action(ActionType.BROADCAST, "test.later", delaySeconds = 5)))
+            .copy(mode = RuleMode.ONE_SHOT, exitConditions = emptyList())
+        start(once)
+        event(EventTypes.SCREEN_ON, "on")
+        event(EventTypes.SCREEN_OFF, "off")
+        event(EventTypes.SCREEN_ON, "on")
+        assertEquals(1, broadcasts("test.started"))
+        shadowOf(thread.looper).idleFor(Duration.ofSeconds(5))
+        assertEquals(1, broadcasts("test.later"))
+        event(EventTypes.SCREEN_OFF, "off")
+        event(EventTypes.SCREEN_ON, "on")
+        assertEquals(2, broadcasts("test.started"))
+        save(emptyList())
+        event(EventTypes.TICK)
+        shadowOf(thread.looper).idleFor(Duration.ofSeconds(6))
+        assertEquals(1, broadcasts("test.later"))
+    }
+
+    @Test
+    fun oneShotIgnoresRepeatedSignalsButAcceptsANewTransition() {
+        start(rule(listOf(Action(ActionType.BROADCAST, "test.switch.once"))).copy(
+            mode = RuleMode.ONE_SHOT, conditions = listOf(Condition(ConditionType.WIFI_ON, "on")),
+            exitConditions = emptyList()))
+        event(EventTypes.WIFI, "on")
+        event(EventTypes.WIFI, "on")
+        assertEquals(1, broadcasts("test.switch.once"))
+        event(EventTypes.WIFI, "off")
+        event(EventTypes.WIFI, "on")
+        assertEquals(2, broadcasts("test.switch.once"))
+    }
+
+    @Test
+    fun overlappingStatefulRulesKeepIndependentOriginals() {
+        val audio = app.getSystemService(AudioManager::class.java)
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, 3, 0)
+        val a = rule(listOf(Action(ActionType.MEDIA_VOLUME, "100"))).copy(id = "first")
+        val b = rule(listOf(Action(ActionType.MEDIA_VOLUME, "0"))).copy(id = "second",
+            conditions = listOf(Condition(ConditionType.CHARGER_CONNECTED)),
+            exitConditions = listOf(Condition(ConditionType.CHARGER_DISCONNECTED)))
+        save(listOf(a, b))
+        engine.start()
+        shadowOf(thread.looper).idle()
+        event(EventTypes.SCREEN_ON, "on")
+        event(EventTypes.CHARGER, "on")
+        assertEquals(0, audio.getStreamVolume(AudioManager.STREAM_MUSIC))
+        event(EventTypes.CHARGER, "off")
+        assertEquals(audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), audio.getStreamVolume(AudioManager.STREAM_MUSIC))
+        event(EventTypes.SCREEN_OFF, "off")
+        assertEquals(3, audio.getStreamVolume(AudioManager.STREAM_MUSIC))
+    }
+
+    @Test
+    fun aTimerCanRunOnTheNextDayButNotTwiceInTheSameMinute() {
+        val clock = java.time.LocalDateTime.of(2026, 6, 15, 10, 20)
+            .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        wallTime = clock
+        val once = rule(listOf(Action(ActionType.BROADCAST, "test.daily"))).copy(
+            mode = RuleMode.ONE_SHOT, conditions = listOf(Condition(ConditionType.TIMER, "10:20")),
+            exitConditions = emptyList())
+        start(once)
+        event(EventTypes.TICK)
+        assertEquals(1, broadcasts("test.daily"))
+        wallTime = clock + 86_400_000L
+        event(EventTypes.TICK)
+        assertEquals(2, broadcasts("test.daily"))
+    }
+
+    @Test
+    fun oneShotDurationRearmsOnANewScreenSession() {
+        val once = rule(listOf(Action(ActionType.BROADCAST, "test.duration"))).copy(
+            mode = RuleMode.ONE_SHOT, conditions = listOf(Condition(ConditionType.SCREEN_ON_FOR, "1")),
+            exitConditions = emptyList())
+        start(once)
+        event(EventTypes.SCREEN_ON, "on")
+        shadowOf(thread.looper).idleFor(Duration.ofSeconds(120))
+        assertEquals(1, broadcasts("test.duration"))
+        event(EventTypes.SCREEN_OFF, "off")
+        event(EventTypes.SCREEN_ON, "on")
+        shadowOf(thread.looper).idleFor(Duration.ofSeconds(90))
+        assertEquals(2, broadcasts("test.duration"))
+    }
+
+    @Test
+    fun anOvernightTimeWindowRearmsOnlyForTheNextWindow() {
+        val date = java.time.LocalDateTime.of(2026, 6, 15, 23, 15).atZone(java.time.ZoneId.systemDefault())
+        wallTime = date.toInstant().toEpochMilli()
+        val once = rule(listOf(Action(ActionType.BROADCAST, "test.window"))).copy(
+            mode = RuleMode.ONE_SHOT, conditions = listOf(Condition(ConditionType.TIME_RANGE, "22:00-07:00", "inside")),
+            exitConditions = emptyList())
+        start(once)
+        event(EventTypes.TICK)
+        wallTime = date.plusHours(2).toInstant().toEpochMilli()
+        event(EventTypes.TICK)
+        assertEquals(1, broadcasts("test.window"))
+        wallTime = date.plusDays(1).toInstant().toEpochMilli()
+        event(EventTypes.TICK)
+        assertEquals(2, broadcasts("test.window"))
+    }
+
+    @Test
+    fun statefulWithoutExitHoldsUntilDisabledAndRestores() {
+        val audio = app.getSystemService(AudioManager::class.java)
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, 3, 0)
+        val held = rule(listOf(Action(ActionType.MEDIA_VOLUME, "100"),
+            Action(ActionType.BROADCAST, "test.held"))).copy(exitConditions = emptyList())
+        start(held)
+        event(EventTypes.SCREEN_ON, "on")
+        event(EventTypes.SCREEN_OFF, "off")
+        event(EventTypes.SCREEN_ON, "on")
+        assertEquals(1, broadcasts("test.held"))
+        save(listOf(held.copy(enabled = false)))
+        event(EventTypes.TICK)
+        assertEquals(3, audio.getStreamVolume(AudioManager.STREAM_MUSIC))
+    }
 
     @Test
     fun exitGroupUsesHysteresisForTheWholeGroupAndTriggersOnce() {
@@ -203,5 +351,151 @@ class RuleEngineTest {
         event(EventTypes.WIFI, "off")
         event(EventTypes.SCREEN_ON, "on")
         assertEquals(2, broadcasts("test.screen"))
+    }
+
+    @Test
+    fun pauseLetsExistingActionsFinishAndRulesRestoreButBlocksNewRuns() {
+        val audio = app.getSystemService(AudioManager::class.java)
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, 3, 0)
+        val active = rule(listOf(Action(ActionType.MEDIA_VOLUME, "100"),
+            Action(ActionType.BROADCAST, "test.pause.active", delaySeconds = 1))).copy(id = "active")
+        val once = rule(listOf(Action(ActionType.BROADCAST, "test.pause.once"))).copy(
+            id = "manual", mode = RuleMode.ONE_SHOT, exitConditions = emptyList())
+        val provider = org.robolectric.Robolectric.buildContentProvider(
+            com.github.voxqon.xposed.autoflow.app.RuleConfigProvider::class.java).create().get()
+        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal(RuleConfigContract.URI.authority, provider)
+        start(active)
+        event(EventTypes.SCREEN_ON)
+        save(listOf(active, once))
+        AppPrefs.setAutomationPaused(app, true)
+        engine.configurationChanged()
+        shadowOf(thread.looper).idleFor(Duration.ofSeconds(1))
+        assertEquals(1, broadcasts("test.pause.active"))
+        event(EventTypes.SCREEN_OFF)
+        assertEquals(3, audio.getStreamVolume(AudioManager.STREAM_MUSIC))
+        event(EventTypes.SCREEN_ON)
+        engine.runOnce("manual")
+        assertEquals(0, broadcasts("test.pause.once"))
+        AppPrefs.setAutomationPaused(app, false)
+        engine.configurationChanged()
+        shadowOf(thread.looper).idle()
+        assertEquals(0, broadcasts("test.pause.once"))
+        event(EventTypes.SCREEN_OFF)
+        event(EventTypes.SCREEN_ON)
+        assertEquals(1, broadcasts("test.pause.once"))
+    }
+
+    @Test
+    fun manualRunUsesLatestSavedRuleAndSuppressesRepeatedClicksAndCooldown() {
+        val once = rule(listOf(Action(ActionType.BROADCAST, "test.manual.old"))).copy(
+            id = "manual", mode = RuleMode.ONE_SHOT, exitConditions = emptyList(),
+            allowedDaysMask = 1, scheduleMode = com.github.voxqon.xposed.autoflow.model.ScheduleMode.CUSTOM_DAYS,
+            cooldownSeconds = 10)
+        start(once)
+        AppPrefs.saveRules(app, listOf(once.copy(actions =
+            listOf(Action(ActionType.BROADCAST, "test.manual.saved", delaySeconds = 1)))))
+        engine.runOnce("manual")
+        engine.runOnce("manual")
+        shadowOf(thread.looper).idleFor(Duration.ofSeconds(2))
+        engine.runOnce("manual")
+        shadowOf(thread.looper).idleFor(Duration.ofSeconds(2))
+        assertEquals(0, broadcasts("test.manual.old"))
+        assertEquals(1, broadcasts("test.manual.saved"))
+    }
+
+    @Test
+    fun wakeRunsLateTimerOnceAndSkipsOutsideWindow() {
+        val date = java.time.LocalDate.of(2026, 12, 1)
+        val zone = java.time.ZoneId.systemDefault()
+        fun at(day: Long, hour: Int, minute: Int) =
+            date.plusDays(day).atTime(hour, minute).atZone(zone).toInstant().toEpochMilli()
+        wallTime = at(0, 7, 50)
+        val once = rule(listOf(Action(ActionType.BROADCAST, "test.wake"))).copy(id = "wake",
+            mode = RuleMode.ONE_SHOT, conditions = listOf(Condition(ConditionType.TIMER, "08:00")),
+            exitConditions = emptyList(), timerCatchUpMinutes = 10)
+        start(once)
+        wallTime = at(0, 8, 7)
+        event(EventTypes.SCREEN_ON)
+        event(EventTypes.TICK)
+        wallTime = at(0, 8, 0)
+        event(EventTypes.TICK)
+        assertEquals(1, broadcasts("test.wake"))
+        wallTime = at(1, 8, 11)
+        event(EventTypes.TICK)
+        assertEquals(1, broadcasts("test.wake"))
+    }
+
+    @Test
+    fun calendarRefreshReschedulesAnAlarmWhenTodayBecomesAWorkday() {
+        val date = java.time.LocalDate.of(2026, 12, 1)
+        val zone = java.time.ZoneId.systemDefault()
+        fun at(day: java.time.LocalDate, hour: Int) =
+            day.atTime(hour, 0).atZone(zone).toInstant().toEpochMilli()
+
+        wallTime = at(date, 7)
+        var wakeAt: Long? = null
+        engine.installWakeScheduler { wakeAt = it }
+        ChinaHoliday.setDataForTest(mapOf(date.year to mapOf(date to true)))
+        try {
+            start(rule(emptyList()).copy(conditions = listOf(Condition(ConditionType.TIMER, "08:00", "workday"))))
+            assertEquals(at(date.plusDays(1), 8), wakeAt)
+
+            ChinaHoliday.setDataForTest(mapOf(date.year to mapOf(date to false)))
+            engine.refreshHolidayData()
+            shadowOf(thread.looper).idle()
+            assertEquals(at(date, 8), wakeAt)
+        } finally {
+            ChinaHoliday.setDataForTest(null)
+        }
+    }
+
+    @Test
+    fun arbitrationHandsOffByPriorityAndListOrderAndPreservesManualChanges() {
+        val audio = app.getSystemService(AudioManager::class.java)
+        val stream = AudioManager.STREAM_MUSIC
+        audio.setStreamVolume(stream, 3, 0)
+        val first = rule(listOf(Action(ActionType.MEDIA_VOLUME, "60"))).copy(
+            id = "first", name = "First", volumeArbitration = true, exitConditions = emptyList())
+        val second = first.copy(id = "second", name = "Second",
+            actions = listOf(Action(ActionType.MEDIA_VOLUME, "40")))
+        val high = first.copy(id = "high", name = "High", priority = 10,
+            conditions = listOf(Condition(ConditionType.CHARGER_CONNECTED)),
+            exitConditions = listOf(Condition(ConditionType.CHARGER_DISCONNECTED)),
+            actions = listOf(Action(ActionType.MEDIA_VOLUME, "100")))
+        save(listOf(first, second, high))
+        engine.start()
+        shadowOf(thread.looper).idle()
+        event(EventTypes.SCREEN_ON)
+        val firstIndex = audio.getStreamVolume(stream)
+        event(EventTypes.CHARGER, "on")
+        assertEquals(audio.getStreamMaxVolume(stream), audio.getStreamVolume(stream))
+        event(EventTypes.CHARGER, "off")
+        assertEquals(firstIndex, audio.getStreamVolume(stream))
+        save(listOf(first.copy(enabled = false), second, high))
+        event(EventTypes.TICK)
+        assertEquals(kotlin.math.round(audio.getStreamMaxVolume(stream) * .4).toInt(), audio.getStreamVolume(stream))
+        audio.setStreamVolume(stream, 2, 0)
+        save(listOf(high))
+        event(EventTypes.TICK)
+        assertEquals(2, audio.getStreamVolume(stream))
+    }
+
+    @Test
+    fun branchReadsStateAfterDelayAndSkipsUnknown() {
+        val branch = Action(ActionType.IF_ELSE, delaySeconds = 1,
+            branch = com.github.voxqon.xposed.autoflow.model.ActionBranch(
+                Condition(ConditionType.WIFI_ON, "on"),
+                listOf(Action(ActionType.BROADCAST, "test.branch.true")),
+                listOf(Action(ActionType.BROADCAST, "test.branch.false"))))
+        start(rule(listOf(branch)).copy(mode = RuleMode.ONE_SHOT, exitConditions = emptyList()))
+        event(EventTypes.SCREEN_ON)
+        shadowOf(thread.looper).idleFor(Duration.ofSeconds(1))
+        assertEquals(0, broadcasts("test.branch.true") + broadcasts("test.branch.false"))
+        event(EventTypes.SCREEN_OFF)
+        event(EventTypes.SCREEN_ON)
+        event(EventTypes.WIFI, "on")
+        shadowOf(thread.looper).idleFor(Duration.ofSeconds(1))
+        assertEquals(1, broadcasts("test.branch.true"))
+        assertEquals(0, broadcasts("test.branch.false"))
     }
 }

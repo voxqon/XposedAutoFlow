@@ -115,6 +115,7 @@ class ConditionPickerEditorTest {
     fun switchingFunctionsAndCategoriesUsesTheNewTypeWithoutStaleTargetParameters() {
         val controller = Robolectric.buildActivity(EditorActivity::class.java).setup()
         val activity = controller.get()
+        activity.useStatefulMode()
         for (button in listOf(R.id.btnAddCondition, R.id.btnAddExitCondition)) {
             activity.findViewById<View>(button).performClick()
             val picker = dialog()

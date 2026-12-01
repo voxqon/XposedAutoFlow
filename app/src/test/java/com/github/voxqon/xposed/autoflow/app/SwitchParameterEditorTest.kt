@@ -56,6 +56,7 @@ class SwitchParameterEditorTest {
             special(restore).isChecked = true
             restore.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
         }
+        activity.useStatefulMode()
         activity.findViewById<View>(R.id.btnSave).performClick()
         val rule = AppPrefs.loadRules(activity).single()
         assertEquals(conditionTypes.map { Condition(it, if (it == ConditionType.ROTATION_LOCKED) "unlocked" else "off") },

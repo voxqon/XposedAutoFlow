@@ -74,7 +74,7 @@
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="刷新列表"
             android:tooltipText="刷新列表"
-            android:src="@android:drawable/ic_popup_sync"
+            android:src="@drawable/ic_refresh"
             app:tint="@color/text_title" />
     </LinearLayout>
 </LinearLayout>

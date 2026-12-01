@@ -13,6 +13,7 @@ import org.xmlpull.v1.XmlPullParserFactory
 import java.io.IOException
 import java.io.StringReader
 import java.util.concurrent.TimeUnit
+import okhttp3.Response
 
 data class WebDavConfig(val url: String = "", val username: String = "", val password: String = "") {
     val isJianguoyun: Boolean
@@ -32,6 +33,27 @@ class WebDavClient(
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build(),
     private val allowLocalHttp: Boolean = false,
 ) {
+    private val callLock = Any()
+    private var cancelled = false
+    private var activeCall: okhttp3.Call? = null
+
+    internal fun cancel() = synchronized(callLock) {
+        cancelled = true
+        activeCall?.cancel()
+    }
+
+    private fun <T> request(request: Request, use: (Response) -> T): T {
+        val call = synchronized(callLock) {
+            if (cancelled) throw IOException("WebDAV 操作已取消")
+            client.newCall(request).also { activeCall = it }
+        }
+        return try {
+            call.execute().use(use)
+        } finally {
+            synchronized(callLock) { if (activeCall === call) activeCall = null }
+        }
+    }
+
     private fun directory(): HttpUrl {
         var url = config.url.trim().toHttpUrl()
         require(url.isHttps || (allowLocalHttp && url.host in setOf("localhost", "127.0.0.1", "::1"))) {
@@ -77,19 +99,17 @@ class WebDavClient(
         val body = """<?xml version="1.0" encoding="utf-8"?>
             |<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"""
             .trimMargin().toRequestBody("application/xml; charset=utf-8".toMediaType())
-        client.newCall(request(url).header("Depth", "0").method("PROPFIND", body).build())
-            .execute().use { response ->
-                if (response.code == 404) return false
-                if (response.code != 207) fail(response.code)
-                val xml = readLimited(response.body?.byteStream() ?: throw IOException("服务器返回空内容"), 256 * 1024)
-                require(isCollection(xml)) { "此地址不是可读取的 WebDAV 目录" }
-                return true
-            }
+        return request(request(url).header("Depth", "0").method("PROPFIND", body).build()) { response ->
+            if (response.code == 404) return@request false
+            if (response.code != 207) fail(response.code)
+            val xml = readLimited(response.body?.byteStream() ?: throw IOException("服务器返回空内容"), 256 * 1024)
+            require(isCollection(xml)) { "此地址不是可读取的 WebDAV 目录" }
+            true
+        }
     }
 
     fun backup(data: BackupData) {
-        val json = BackupCodec.encode(data)
-        require(json.toByteArray(Charsets.UTF_8).size <= BackupCodec.MAX_BYTES) { "备份内容超过 5 MiB" }
+        val json = BackupCodec.encodeForStorage(data)
         val body = json.toRequestBody("application/json; charset=utf-8".toMediaType())
         val collection = directory()
         val target = collection.newBuilder().addPathSegment(FILE_NAME).build()
@@ -104,7 +124,7 @@ class WebDavClient(
     }
 
     private fun put(target: HttpUrl, body: okhttp3.RequestBody): Int =
-        client.newCall(request(target).put(body).build()).execute().use { it.code }
+        request(request(target).put(body).build()) { it.code }
 
     private fun parentDirectory(url: HttpUrl): HttpUrl? {
         if (url.encodedPath == "/" || (config.isJianguoyun && url.encodedPath == "/dav/")) return null
@@ -131,14 +151,14 @@ class WebDavClient(
     }
 
     private fun mkcol(url: HttpUrl): Int =
-        client.newCall(request(url).method("MKCOL", null).build()).execute().use { it.code }
+        request(request(url).method("MKCOL", null).build()) { it.code }
 
     fun restore(): BackupData {
         val target = directory().newBuilder().addPathSegment(FILE_NAME).build()
-        client.newCall(request(target).get().build()).execute().use {
+        return request(request(target).get().build()) {
             if (it.code != 200) fail(it.code)
             val stream = it.body?.byteStream() ?: throw IOException("备份文件为空")
-            return BackupCodec.decode(readLimited(stream, BackupCodec.MAX_BYTES))
+            BackupCodec.decode(readLimited(stream, BackupCodec.MAX_BYTES))
         }
     }
 

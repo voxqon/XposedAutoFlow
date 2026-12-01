@@ -7,11 +7,14 @@ import com.github.voxqon.xposed.autoflow.model.SoundSpec
 
 fun Action.description(): String {
     val description = when {
+        type == ActionType.IF_ELSE -> branch?.let {
+            "如果 ${it.condition.description()}（${it.whenTrue.size} 项），否则（${it.whenFalse.size} 项）"
+        } ?: "如果／否则（无效）"
         type == ActionType.PLAY_SOUND -> SoundSpec.parse(param, param2)
             ?.let { "播放${it.kind.label}（${it.seconds} 秒）" }
             ?: type.label
         type == ActionType.VIBRATE -> "振动 $param 毫秒"
-        type == ActionType.MEDIA_VOLUME -> "媒体音量 $param%"
+        type.isVolumeAction -> "${type.label} $param%"
         type.isAppAction -> {
             val target = appName?.takeIf { it.isNotBlank() }?.let { "$it ($param)" } ?: param.orEmpty()
             "${type.label}：$target"

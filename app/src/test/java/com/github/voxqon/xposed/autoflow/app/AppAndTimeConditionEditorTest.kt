@@ -41,6 +41,7 @@ class AppAndTimeConditionEditorTest {
         val controller = Robolectric.buildActivity(EditorActivity::class.java).setup()
         val activity = controller.get()
         for (button in listOf(R.id.btnAddAction, R.id.btnAddRestoreAction)) {
+            if (button == R.id.btnAddRestoreAction) activity.useStatefulMode()
             for (type in ActionType.entries.filter { it.isAppAction }) {
                 val dialog = openAction(activity, button, type)
                 assertEquals(View.VISIBLE, dialog.findViewById<View>(R.id.dialogAppOptions)!!.visibility)
@@ -71,6 +72,7 @@ class AppAndTimeConditionEditorTest {
         install("com.example.maps", "Maps")
         val controller = Robolectric.buildActivity(EditorActivity::class.java).setup()
         val activity = controller.get()
+        activity.useStatefulMode()
         for (button in listOf(R.id.btnAddAction, R.id.btnAddRestoreAction)) {
             val dialog = openAction(activity, button, ActionType.OPEN_APP)
             selectApp(dialog, "Camera")
@@ -131,6 +133,7 @@ class AppAndTimeConditionEditorTest {
             assertFalse(dialog.isShowing)
         }
         val exit = open(activity, R.id.btnAddExitCondition, ConditionType.APP_LEFT)
+        activity.useStatefulMode()
         selectApp(exit, "com.example.camera.other")
         exit.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
         addActionAndSave(activity)
@@ -181,6 +184,7 @@ class AppAndTimeConditionEditorTest {
         chooseTime(editing, R.id.dialogTimeRangeStart, 23, 0)
         editing.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
         val exit = open(activity, R.id.btnAddExitCondition, ConditionType.TIME_RANGE)
+        activity.useStatefulMode()
         exit.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
         addActionAndSave(activity)
 

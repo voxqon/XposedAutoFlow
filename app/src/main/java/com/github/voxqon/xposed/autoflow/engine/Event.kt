@@ -87,6 +87,7 @@ object EventTypes {
     const val NOTIF = "notif"        // pkg = 通知所属包
     const val KEYGUARD = "keyguard"  // value = shown/hidden
     const val TICK = "tick"          // 30s 调度心跳，驱动定时/持续时长条件
+    const val CONFIGURATION = "configuration"
     const val GEOFENCE = "geofence"  // value = enter/exit, value2 = stable fence id
     const val POWER_SAVE = "power_save"
     const val NIGHT_MODE = "night_mode"

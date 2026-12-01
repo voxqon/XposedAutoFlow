@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="automation_tile">暂停自动化</string>
+    <string name="rules_empty">暂无任务规则</string>
+    <string name="rules_no_matches">没有符合条件的规则</string>
     <string name="execution_logs_title">执行日志</string>
     <string name="settings_title">设置</string>
     <string name="logs_empty">暂无执行记录</string>

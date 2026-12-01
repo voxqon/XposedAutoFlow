@@ -1,6 +1,6 @@
 <resources>
     <style name="Theme.AutoTaskLite" parent="Theme.AutoTaskLite.Base">
-        <item name="colorOnPrimary">#10253E</item>
+        <item name="colorOnPrimary">#0F274A</item>
         <item name="colorOnSecondary">#00382F</item>
         <item name="android:navigationBarColor">@color/card_bg</item>
     </style>

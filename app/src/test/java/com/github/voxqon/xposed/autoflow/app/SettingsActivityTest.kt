@@ -180,4 +180,16 @@ class SettingsActivityTest {
         assertEquals(initialPadding, content.paddingBottom)
         controller.pause().stop().destroy()
     }
+
+    @Test
+    fun nightModeSpinnerUpdatesThemePreference() {
+        val controller = Robolectric.buildActivity(SettingsActivity::class.java).setup()
+        val activity = controller.get()
+        shadowOf(Looper.getMainLooper()).idle()
+        val spinner = activity.findViewById<android.widget.Spinner>(R.id.spinnerNightMode)
+        spinner.setSelection(2)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES, AppPrefs.nightMode(activity))
+        controller.pause().stop().destroy()
+    }
 }

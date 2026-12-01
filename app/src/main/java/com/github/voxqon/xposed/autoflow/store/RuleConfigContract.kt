@@ -6,5 +6,11 @@ object RuleConfigContract {
     val URI: Uri = Uri.parse("content://com.github.voxqon.xposed.autoflow.rule-config/snapshot")
     const val IMPORT_LEGACY = "import_legacy"
     const val GET_SETTINGS = "get_settings"
+    const val MANUAL_RUN = "manual_run"
+    const val RUN_BINDER = "run_binder"
+    val HOLIDAYS_URI: Uri = URI.buildUpon().path("holidays").build()
+    const val GET_HOLIDAYS = "get_holidays"
+    val DIAGNOSTICS_URI: Uri = URI.buildUpon().path("diagnostics").build()
+    const val REPORT_DIAGNOSTICS = "report_diagnostics"
     const val MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
 }

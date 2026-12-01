@@ -19,6 +19,9 @@ import org.json.JSONObject
 object AppPrefs {
 
     private val lock = Any()
+    private const val KEY_GROUPS = "rule_groups"
+    private const val UI_PREFS = "auto_task_ui"
+    private const val KEY_NIGHT_MODE = "night_mode"
     private fun sharedPrefs(ctx: Context, name: String): SharedPreferences =
         ctx.getSharedPreferences(name, Context.MODE_PRIVATE)
 
@@ -39,8 +42,26 @@ object AppPrefs {
         notifyChanged(ctx)
     }
 
-    fun replaceRules(ctx: Context, rules: List<Rule>) = synchronized(lock) {
-        check(prefs(ctx).edit().putString(RuleStore.KEY_RULES, RuleJson.rulesToJson(rules)).commit()) {
+    fun groups(ctx: Context): List<String> = synchronized(lock) {
+        (prefs(ctx).getStringSet(KEY_GROUPS, emptySet()).orEmpty() + loadRules(ctx).mapNotNull { it.group }).sorted()
+    }
+
+    fun ruleSet(ctx: Context): Pair<List<Rule>, List<String>> = synchronized(lock) {
+        loadRules(ctx) to groups(ctx)
+    }
+
+    fun editRuleSet(ctx: Context, update: (MutableList<Rule>, MutableSet<String>) -> Unit) = synchronized(lock) {
+        val rules = loadRules(ctx)
+        val groups = groups(ctx).toMutableSet()
+        update(rules, groups)
+        prefs(ctx).edit().putString(RuleStore.KEY_RULES, RuleJson.rulesToJson(rules))
+            .putStringSet(KEY_GROUPS, groups).apply()
+        notifyChanged(ctx)
+    }
+
+    fun replaceRules(ctx: Context, rules: List<Rule>, groups: List<String> = groups(ctx)) = synchronized(lock) {
+        check(prefs(ctx).edit().putString(RuleStore.KEY_RULES, RuleJson.rulesToJson(rules))
+            .putStringSet(KEY_GROUPS, groups.toSet()).commit()) {
             "无法写入恢复的规则"
         }
         notifyChanged(ctx)
@@ -68,6 +89,35 @@ object AppPrefs {
     fun setNotifyExecution(ctx: Context, notify: Boolean) {
         config(ctx).edit().putBoolean(RuleStore.KEY_NOTIFY_EXECUTION, notify).apply()
         notifyChanged(ctx)
+    }
+
+    fun automationPaused(ctx: Context): Boolean = config(ctx).getBoolean(RuleStore.KEY_AUTOMATION_PAUSED, false)
+    fun pauseChangedAt(ctx: Context): Long = config(ctx).getLong("pause_changed_at", Long.MIN_VALUE)
+
+    fun setAutomationPaused(ctx: Context, paused: Boolean) {
+        if (automationPaused(ctx) == paused) return
+        config(ctx).edit().putBoolean(RuleStore.KEY_AUTOMATION_PAUSED, paused)
+            .putLong("pause_changed_at", System.currentTimeMillis()).apply()
+        notifyChanged(ctx)
+    }
+
+    fun runOnce(ctx: Context, id: String): String =
+        ctx.contentResolver.call(RuleConfigContract.URI, RuleConfigContract.MANUAL_RUN, id, null)
+            ?.getString("message") ?: "规则引擎不可用"
+
+    fun nightMode(ctx: Context): Int =
+        sharedPrefs(ctx, UI_PREFS).getInt(KEY_NIGHT_MODE, androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
+
+    fun setNightMode(ctx: Context, mode: Int) {
+        sharedPrefs(ctx, UI_PREFS).edit().putInt(KEY_NIGHT_MODE, mode).apply()
+        androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(mode)
+    }
+
+    fun applyNightMode(ctx: Context) {
+        val mode = nightMode(ctx)
+        if (androidx.appcompat.app.AppCompatDelegate.getDefaultNightMode() != mode) {
+            androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(mode)
+        }
     }
 
     fun configurationSnapshot(ctx: Context): String = synchronized(lock) {

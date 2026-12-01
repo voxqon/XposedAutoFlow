@@ -10,48 +10,150 @@
         android:id="@+id/logsToolbar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:minHeight="56dp"
         android:background="@color/card_bg"
+        android:minHeight="56dp"
         app:navigationIcon="@drawable/ic_back"
         app:title="@string/execution_logs_title"
         app:titleTextColor="@color/text_title" />
 
-    <TextView
-        android:id="@+id/textLogsSummary"
-        style="@style/Widget.AutoTaskLite.SectionHint"
-        android:paddingHorizontal="16dp"
-        android:paddingVertical="12dp" />
+    <!-- Inline Filter Bar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/card_bg"
+        android:orientation="vertical"
+        android:paddingHorizontal="@dimen/page_horizontal_padding"
+        android:paddingBottom="10dp">
+
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:scrollbars="none">
+
+            <com.google.android.material.chip.ChipGroup
+                android:id="@+id/chipsLogFilter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                app:chipSpacingHorizontal="6dp"
+                app:singleLine="true">
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipFilterRule"
+                    style="@style/Widget.MaterialComponents.Chip.Action"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="全部规则"
+                    app:chipIcon="@drawable/ic_filter"
+                    app:chipIconSize="16dp" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipStatusAll"
+                    style="@style/Widget.MaterialComponents.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:text="全部结果" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipStatusSuccess"
+                    style="@style/Widget.MaterialComponents.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="成功" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipStatusFailed"
+                    style="@style/Widget.MaterialComponents.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="失败" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipStatusSkipped"
+                    style="@style/Widget.MaterialComponents.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="已跳过" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipStatusSubmitted"
+                    style="@style/Widget.MaterialComponents.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="已提交" />
+            </com.google.android.material.chip.ChipGroup>
+        </HorizontalScrollView>
+
+        <TextView
+            android:id="@+id/textLogsSummary"
+            style="@style/Widget.AutoTaskLite.SectionHint"
+            android:layout_marginTop="4dp" />
+    </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/divider_color" />
 
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1">
+
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/recyclerLogs"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:clipToPadding="false"
+            android:paddingTop="10dp"
             android:paddingBottom="@dimen/logs_content_bottom_padding" />
 
-        <TextView
-            android:id="@+id/textLogsEmpty"
+        <LinearLayout
+            android:id="@+id/layoutLogsEmpty"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_gravity="center"
             android:gravity="center"
+            android:orientation="vertical"
             android:padding="24dp"
             android:paddingBottom="@dimen/logs_content_bottom_padding"
-            android:text="@string/logs_empty"
-            android:textColor="@color/text_muted"
-            android:textSize="16sp" />
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/textLogsEmpty"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:text="@string/logs_empty"
+                android:textColor="@color/text_title"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/textLogsEmptyHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="center"
+                android:textColor="@color/text_muted"
+                android:textSize="13sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnLogsEmptyAction"
+                style="@style/Widget.AutoTaskLite.Button.Outlined"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:visibility="gone" />
+        </LinearLayout>
     </FrameLayout>
 
     <com.google.android.material.bottomnavigation.BottomNavigationView
         android:id="@+id/bottomNav"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        app:menu="@menu/bottom_nav_menu"
-        app:itemTextColor="@color/bottom_nav_item"
+        android:background="@color/card_bg"
         app:itemIconTint="@color/bottom_nav_item"
-        android:background="@color/card_bg" />
+        app:itemTextColor="@color/bottom_nav_item"
+        app:menu="@menu/bottom_nav_menu" />
 </LinearLayout>

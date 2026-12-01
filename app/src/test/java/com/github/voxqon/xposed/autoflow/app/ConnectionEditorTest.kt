@@ -135,6 +135,7 @@ class ConnectionEditorTest {
             Condition(ConditionType.BT_DEVICE, "AA:BB:CC:DD:EE:FF", "not_connected"),
         )
         for (button in listOf(R.id.btnAddCondition, R.id.btnAddExitCondition)) {
+            if (button == R.id.btnAddExitCondition) activity.useStatefulMode()
             for (condition in expected) {
                 val dialog = open(activity, button, condition.type.ordinal)
                 val mode = dialog.findViewById<Spinner>(R.id.dialogConnectionMode)!!

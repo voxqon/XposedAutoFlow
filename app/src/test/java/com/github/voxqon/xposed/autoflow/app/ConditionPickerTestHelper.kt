@@ -20,3 +20,7 @@ internal fun AlertDialog.selectCondition(type: ConditionType) {
     })
     shadowOf(Looper.getMainLooper()).idle()
 }
+internal fun EditorActivity.useStatefulMode() {
+    findViewById<android.widget.Spinner>(com.github.voxqon.xposed.autoflow.R.id.spinnerRuleMode)
+        .setSelection(com.github.voxqon.xposed.autoflow.model.RuleMode.STATEFUL.ordinal)
+}

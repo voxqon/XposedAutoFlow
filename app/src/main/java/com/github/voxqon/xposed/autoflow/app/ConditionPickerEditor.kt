@@ -39,19 +39,21 @@ internal class ConditionPickerEditor(
     view: View,
     initial: ConditionType?,
     groupChild: Boolean,
+    private val eligible: (ConditionType) -> Boolean = { true },
 ) {
     private val categories = ConditionCategory.entries.filter {
-        !groupChild || it != ConditionCategory.GROUP
+        (!groupChild || it != ConditionCategory.GROUP) && it.types.any(eligible)
     }
     private val categorySpinner = view.findViewById<Spinner>(R.id.dialogConditionCategory)
     private val functionSpinner = view.findViewById<Spinner>(R.id.dialogSpinner)
     private val functionLabel = view.findViewById<TextView>(R.id.dialogTypeLabel)
     private var category = categories.firstOrNull { initial in it.types } ?: categories.first()
+    private val functions get() = category.types.filter(eligible)
 
     var onTypeChanged: (() -> Unit)? = null
 
     val selectedType: ConditionType
-        get() = category.types.getOrNull(functionSpinner.selectedItemPosition) ?: category.types.first()
+        get() = functions.getOrNull(functionSpinner.selectedItemPosition) ?: functions.first()
 
     init {
         view.findViewById<View>(R.id.dialogConditionCategoryOptions).visibility = View.VISIBLE
@@ -79,9 +81,9 @@ internal class ConditionPickerEditor(
     }
 
     private fun showFunctions(initial: ConditionType? = null) {
-        functionSpinner.adapter = adapter(category.types.map { it.label })
-        functionSpinner.setSelection(category.types.indexOf(initial).coerceAtLeast(0))
-        val visibility = if (category.types.size > 1) View.VISIBLE else View.GONE
+        functionSpinner.adapter = adapter(functions.map { it.label })
+        functionSpinner.setSelection(functions.indexOf(initial).coerceAtLeast(0))
+        val visibility = if (functions.size > 1) View.VISIBLE else View.GONE
         functionSpinner.visibility = visibility
         functionLabel.visibility = visibility
     }

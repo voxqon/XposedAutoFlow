@@ -44,6 +44,20 @@ class WebDavClientTest {
     }
 
     @Test
+    fun invalidBackupCannotOverwriteTheExistingWebDavFile() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(204))
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            val client = WebDavClient(WebDavConfig(server.localUrl("/dav/")), allowLocalHttp = true)
+
+            assertThrows(IllegalArgumentException::class.java) {
+                client.backup(BackupData(emptyList(), -1))
+            }
+            assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test
     fun createsMissingCollectionAndRetriesBackupUpload() {
         val server = MockWebServer()
         server.enqueue(MockResponse().setResponseCode(404))

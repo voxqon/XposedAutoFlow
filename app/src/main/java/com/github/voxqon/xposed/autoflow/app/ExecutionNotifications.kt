@@ -17,11 +17,13 @@ import com.github.voxqon.xposed.autoflow.store.ExecutionNotificationContract
 object ExecutionNotifications {
     const val RUNNING_CHANNEL = "atlt_execution_running"
     const val RESULT_CHANNEL = "atlt_execution_result"
+    const val CUSTOM_CHANNEL = "atlt_custom_actions"
 
     fun ensureChannels(context: Context) {
         context.getSystemService(NotificationManager::class.java).createNotificationChannels(listOf(
             NotificationChannel(RUNNING_CHANNEL, "任务运行中", NotificationManager.IMPORTANCE_LOW),
             NotificationChannel(RESULT_CHANNEL, "任务执行结果", NotificationManager.IMPORTANCE_DEFAULT),
+            NotificationChannel(CUSTOM_CHANNEL, "规则自定义通知", NotificationManager.IMPORTANCE_DEFAULT),
         ))
     }
 
@@ -29,6 +31,22 @@ object ExecutionNotifications {
         (Build.VERSION.SDK_INT < 33 ||
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
             context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+
+    fun custom(context: Context, title: String?, body: String?): String? {
+        require(!title.isNullOrBlank() && title.length <= 120 && !body.isNullOrBlank() && body.length <= 1000) {
+            "通知标题或正文无效"
+        }
+        if (!permitted(context)) return "应用通知权限未授权或系统已关闭应用通知"
+        ensureChannels(context)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (manager.getNotificationChannel(CUSTOM_CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE)
+            return "规则自定义通知渠道已关闭"
+        manager.notify(java.util.UUID.randomUUID().toString(), 1, Notification.Builder(context, CUSTOM_CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_menu_info_details)
+            .setContentTitle(title).setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body)).setAutoCancel(true).build())
+        return null
+    }
 
     @Synchronized
     fun receive(context: Context, operation: String?, data: Bundle) {

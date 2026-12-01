@@ -14,8 +14,8 @@ android {
         applicationId = "com.github.voxqon.xposed.autoflow"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
         testInstrumentationRunner = "com.github.voxqon.xposed.autoflow.ConnectionCatalogDeviceVerification"
         resourceConfigurations += listOf("en", "zh")
     }
@@ -68,6 +68,17 @@ android {
             // Robolectric's Android 14 file-descriptor bridge needs access on JDK 17.
             it.jvmArgs("--add-opens=java.base/java.io=ALL-UNNAMED")
         }
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        // Kotlin reflection and coroutine debugger agents are not used in production.
+        variant.packaging.resources.excludes.addAll(
+            "kotlin/*.kotlin_builtins",
+            "kotlin/**/*.kotlin_builtins",
+            "DebugProbesKt.bin",
+        )
     }
 }
 

@@ -9,6 +9,21 @@ import com.github.voxqon.xposed.autoflow.util.XLog
 
 /** Delivers notifications to the module app instead of posting as the android package. */
 object NotificationHelper {
+    fun custom(ctx: Context?, title: String?, body: String?): String? {
+        if (ctx == null) return "模块通知服务不可用"
+        val token = Binder.clearCallingIdentity()
+        return try {
+            val response = ctx.contentResolver.call(ExecutionNotificationContract.URI,
+                ExecutionNotificationContract.METHOD, "custom", Bundle().apply {
+                    putString("title", title)
+                    putString("body", body)
+                }) ?: return "模块通知服务不可用"
+            response.getString("failure")
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+    }
+
     fun cancel(ctx: Context?, ruleId: String) {
         deliver(ctx, ExecutionNotificationContract.CANCEL, ruleId)
     }

@@ -1,9 +1,12 @@
 package com.github.voxqon.xposed.autoflow.app
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.MutableLiveData
 import com.github.voxqon.xposed.autoflow.backup.BackupData
+import com.github.voxqon.xposed.autoflow.backup.AutomaticBackup
+import com.github.voxqon.xposed.autoflow.backup.LocalBackup
 import com.github.voxqon.xposed.autoflow.backup.WebDavClient
 import com.github.voxqon.xposed.autoflow.backup.WebDavConfig
 import com.github.voxqon.xposed.autoflow.backup.WebDavPreferences
@@ -32,8 +35,7 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
         draft = config
         state.value = BackupUiState(busy = true, message = "正在${label}…")
         // Snapshot local data on the main thread before starting network work.
-        val backup = if (label == "备份") BackupData(AppPrefs.loadRules(app),
-            ExecutionLogStore.get(app).limit()) else null
+        val backup = if (label == "备份") snapshot() else null
         worker.execute {
             val result = runCatching {
                 val client = WebDavClient(config)
@@ -49,7 +51,7 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
                             else "连接成功，父目录可读取；备份目录将在首次备份时创建，写权限届时确认")
                     }
                     "备份" -> {
-                        client.backup(requireNotNull(backup))
+                        AutomaticBackup.upload(client, requireNotNull(backup))
                         BackupUiState(message = "备份成功，共 ${backup.rules.size} 条规则")
                     }
                     else -> BackupUiState(message = "备份已下载并通过校验",
@@ -62,15 +64,37 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun cancelRestore() { state.value = BackupUiState(message = "已取消恢复") }
 
-    fun applyRestore(data: BackupData) {
-        runCatching {
-            // Only rules and retention are restored; credentials and privileged switches stay local.
-            AppPrefs.replaceRules(app, data.rules)
-            ExecutionLogStore.get(app).setLimit(data.logLimit)
-        }.onSuccess {
-            state.value = BackupUiState(message = "恢复成功，共 ${data.rules.size} 条规则")
-        }.onFailure {
-            state.value = BackupUiState(message = "恢复失败：${it.message}", failed = true)
+    private fun snapshot() = AutomaticBackup.snapshot(app)
+
+    fun importFile(uri: Uri?) = local("读取备份") {
+        val data = if (uri == null) LocalBackup.readPrevious(app) else LocalBackup.read(app, uri)
+        BackupUiState(message = "备份已通过校验", pendingRestore = data)
+    }
+
+    fun exportFile(uri: Uri) = local("导出") {
+        LocalBackup.write(app, uri, snapshot())
+        BackupUiState(message = "已导出本地备份")
+    }
+
+    fun applyRestore(data: BackupData, merge: Boolean) = local(if (merge) "合并" else "替换", allowPending = true) {
+        val before = snapshot()
+        val rules = if (merge) LocalBackup.merge(before.rules, data.rules) else data.rules.map {
+            // Force a new diagnostics generation even for a replacement with matching IDs/timestamps.
+            it.copy(updatedAt = System.currentTimeMillis())
+        }
+        if (!merge) LocalBackup.preserve(app, before)
+        AppPrefs.replaceRules(app, rules, if (merge) (before.groups + data.groups).distinct() else data.groups)
+        if (!merge) ExecutionLogStore.get(app).setLimit(data.logLimit)
+        BackupUiState(message = if (merge) "已合并 ${data.rules.size} 条停用规则" else "已替换为 ${rules.size} 条规则")
+    }
+
+    private fun local(label: String, allowPending: Boolean = false, operation: () -> BackupUiState) {
+        if (state.value?.busy == true || (!allowPending && state.value?.pendingRestore != null)) return
+        state.value = BackupUiState(busy = true, message = "正在$label…")
+        worker.execute {
+            state.postValue(runCatching(operation).getOrElse {
+                BackupUiState(message = "$label 失败：${it.message ?: it.javaClass.simpleName}", failed = true)
+            })
         }
     }
 

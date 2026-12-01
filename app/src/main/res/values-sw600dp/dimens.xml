@@ -1,7 +1,8 @@
 <resources>
-    <dimen name="geofence_map_height">420dp</dimen>
-    <dimen name="main_content_bottom_padding">100dp</dimen>
+    <dimen name="geofence_map_height">400dp</dimen>
+    <dimen name="main_content_bottom_padding">104dp</dimen>
     <dimen name="logs_content_bottom_padding">72dp</dimen>
     <dimen name="settings_content_bottom_padding">80dp</dimen>
     <dimen name="fab_bottom_margin">80dp</dimen>
+    <dimen name="page_horizontal_padding">24dp</dimen>
 </resources>

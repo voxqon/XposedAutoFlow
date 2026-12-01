@@ -13,6 +13,7 @@ import android.net.Uri
 import android.provider.Settings
 import com.github.voxqon.xposed.autoflow.model.SoundKind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -161,6 +162,28 @@ class ExecutionPipelineTest {
         audio.idleFor(Duration.ofSeconds(1))
         assertEquals(0, notifications.getNotification(id).flags and Notification.FLAG_ONGOING_EVENT)
         assertEquals("Trigger · Async task", notifications.getNotification(id).extras.getString(Notification.EXTRA_TITLE))
+    }
+
+    @Test
+    fun oneShotPipelineDoesNotDispatchTheNextActionUntilAsyncPlaybackFinishes() {
+        val app = RuntimeEnvironment.getApplication()
+        configureSound()
+        val next = "test.after.sound"
+        val actions = listOf(Action(ActionType.PLAY_SOUND, SoundKind.NOTIFICATION.code, "1"),
+            Action(ActionType.BROADCAST, next))
+        val rule = Rule("ordered", "Ordered task", true, emptyList(), actions, emptyList(), emptyList(), 1, 1)
+        val main = shadowOf(android.os.Looper.getMainLooper())
+        var complete = false
+        ActionExecutor { app }.executeLogged(rule, "Trigger", "test", actions, capture = false,
+            actionHandler = android.os.Handler(android.os.Looper.getMainLooper()), awaitResults = true) { complete = true }
+        assertFalse(complete)
+        assertFalse(shadowOf(app).broadcastIntents.any { it.action == next })
+        val audio = shadowOf(ShadowLooper.getAllLoopers().first { it.thread.name == "atlt-audio" })
+        audio.idle()
+        audio.idleFor(Duration.ofSeconds(1))
+        main.idle()
+        assertTrue(complete)
+        assertTrue(shadowOf(app).broadcastIntents.any { it.action == next })
     }
 
     @Test

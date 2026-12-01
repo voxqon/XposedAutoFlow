@@ -1,19 +1,31 @@
 package com.github.voxqon.xposed.autoflow.app
 
+import android.content.SharedPreferences
+import android.database.ContentObserver
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.EditText
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.ViewModelProvider
 import com.github.voxqon.xposed.autoflow.R
+import com.github.voxqon.xposed.autoflow.backup.AutomaticBackup
+import com.github.voxqon.xposed.autoflow.backup.LocalBackup
 import com.github.voxqon.xposed.autoflow.backup.WebDavClient
 import com.github.voxqon.xposed.autoflow.backup.WebDavConfig
 import com.github.voxqon.xposed.autoflow.store.ExecutionLogStore
+import com.github.voxqon.xposed.autoflow.store.RuleConfigContract
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.switchmaterial.SwitchMaterial
@@ -23,20 +35,81 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var model: SettingsViewModel
     private var restoreDialog: AlertDialog? = null
     private var updatingIcon = false
+    private var initializingNightMode = true
+    private val backupListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        refreshAutomaticBackup()
+    }
+    private val configurationObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            AutomationPauseUi.refresh(this@SettingsActivity)
+            updateEnvironmentSummary()
+        }
+    }
     private val notificationPermission = ExecutionNotificationPermission(this) { updateNotificationStatus() }
-    private val operationButtons = intArrayOf(R.id.btnSaveWebDav, R.id.btnTestWebDav,
-        R.id.btnBackupWebDav, R.id.btnRestoreWebDav, R.id.btnUseJianguoyun)
+    private val operationButtons = intArrayOf(
+        R.id.btnSaveWebDav, R.id.btnTestWebDav,
+        R.id.btnBackupWebDav, R.id.btnRestoreWebDav, R.id.btnUseJianguoyun,
+        R.id.btnImportBackup, R.id.btnExportBackup, R.id.btnPreviousBackup,
+    )
+    private val chooseImport = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) model.importFile(uri)
+    }
+    private val chooseExport = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) model.exportFile(uri)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AppPrefs.applyNightMode(this)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_settings)
+        AutomationPauseUi.bind(this)
+
+        val automatic = findViewById<SwitchMaterial>(R.id.switchAutomaticBackup)
+        automatic.setOnClickListener {
+            runCatching { AutomaticBackup.setEnabled(this, automatic.isChecked) }.onFailure { e ->
+                Toast.makeText(this, "无法更改自动备份：${e.message}", Toast.LENGTH_LONG).show()
+            }
+            refreshAutomaticBackup()
+        }
         model = ViewModelProvider(this)[SettingsViewModel::class.java]
+        val holidayStatus = findViewById<TextView>(R.id.textHolidayStatus)
+        val updateHoliday = findViewById<View>(R.id.btnHolidayUpdate)
+        fun showHolidayStatus() = HolidayUpdates.status(applicationContext) {
+            if (!isDestroyed) holidayStatus.text = it
+        }
+        showHolidayStatus()
+        updateHoliday.setOnClickListener {
+            updateHoliday.isEnabled = false
+            holidayStatus.text = "正在检查节假日数据…"
+            HolidayUpdates.check(applicationContext, manual = true) {
+                if (!isDestroyed) {
+                    updateHoliday.isEnabled = true
+                    showHolidayStatus()
+                }
+            }
+        }
+
+        findViewById<View>(R.id.btnEnvironment).setOnClickListener { DiagnosticsUi.environment(this) }
+        findViewById<View>(R.id.btnImportBackup).setOnClickListener {
+            chooseImport.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+        }
+        findViewById<View>(R.id.btnPreviousBackup).setOnClickListener { model.importFile(null) }
+        findViewById<View>(R.id.btnExportBackup).setOnClickListener {
+            MaterialAlertDialogBuilder(this).setTitle("导出本地备份")
+                .setMessage("规则可能含应用、设备、位置和 Shell 命令等参数；文件不包含 WebDAV 凭据或 Shell 授权。")
+                .setNegativeButton("取消", null).setPositiveButton("选择文件") { _, _ ->
+                    chooseExport.launch(WebDavClient.FILE_NAME)
+                }.showResponsive()
+        }
         findViewById<MaterialToolbar>(R.id.settingsToolbar).apply {
             navigationContentDescription = "返回"
             setNavigationOnClickListener { finish() }
         }
         BottomNavHelper.apply(this, findViewById(R.id.bottomNav), ::applyContentBottomPadding)
         applyContentBottomPadding()
+
+        setupNightModeSpinner()
+
         val floating = findViewById<SwitchMaterial>(R.id.switchFloatingBottomBar)
         floating.isChecked = AppPrefs.floatingBottomBar(this)
         floating.setOnCheckedChangeListener { _, checked ->
@@ -90,25 +163,74 @@ class SettingsActivity : AppCompatActivity() {
             operationButtons.forEach { findViewById<View>(it).isEnabled = canOperate }
             findViewById<TextView>(R.id.textWebDavStatus).apply {
                 text = state.message
-                setTextColor(ContextCompat.getColor(this@SettingsActivity,
-                    if (state.failed) R.color.accent_danger else R.color.text_body))
+                visibility = if (state.message.isBlank()) View.GONE else View.VISIBLE
+                setTextColor(
+                    ContextCompat.getColor(
+                        this@SettingsActivity,
+                        if (state.failed) R.color.accent_danger else R.color.text_body,
+                    ),
+                )
             }
             val backup = state.pendingRestore
             if (backup != null && restoreDialog == null) {
+                val preview = buildString {
+                    appendLine("备份摘要：${backup.rules.size} 条规则 · 日志保存上限 ${backup.logLimit} 条")
+                    val groups = (backup.groups + backup.rules.mapNotNull { it.group }).distinct()
+                    if (groups.isNotEmpty()) appendLine("包含分组：${groups.joinToString("、")}")
+                    appendLine()
+                    appendLine("• 合并：保留现有规则与日志设置；导入规则一律设为停用，冲突 ID 自动重建。")
+                    appendLine("• 替换：先在本地保存「替换前备份」，再恢复备份中的启用状态与日志上限（日志可能被裁剪）。")
+                    appendLine()
+                    backup.rules.forEach { rule ->
+                        val risks = LocalBackup.risks(rule).joinToString("、") { it.label }
+                        appendLine(
+                            "• ${rule.name.take(120)}（${rule.group ?: "未分组"} · ${if (rule.enabled) "启用" else "停用"}）" +
+                                (if (rule.volumeArbitration) " · 音量优先级 ${rule.priority}" else "") +
+                                (if (rule.timerCatchUpMinutes > 0) " · 补跑 ${rule.timerCatchUpMinutes} 分钟" else "") +
+                                (if (risks.isEmpty()) "" else " · 含高风险：$risks"),
+                        )
+                    }
+                }
                 restoreDialog = MaterialAlertDialogBuilder(this)
-                    .setTitle("恢复备份")
-                    .setMessage("备份包含 ${backup.rules.size} 条规则，日志保存数量为 ${backup.logLimit}。" +
-                        "\n\n恢复将替换本机全部规则，并立即按新数量裁剪日志。确定继续？")
+                    .setTitle("预览备份")
+                    .setMessage(preview)
                     .setNegativeButton("取消") { _, _ -> model.cancelRestore() }
                     .setOnCancelListener { model.cancelRestore() }
-                    .setPositiveButton("恢复") { _, _ ->
-                        model.applyRestore(backup)
-                        findViewById<EditText>(R.id.editLogLimit).setText(backup.logLimit.toString())
-                    }.create().also { dialog ->
+                    .setNeutralButton("替换") { _, _ -> model.applyRestore(backup, merge = false) }
+                    .setPositiveButton("合并") { _, _ -> model.applyRestore(backup, merge = true) }
+                    .create().also { dialog ->
                         dialog.setOnDismissListener { restoreDialog = null }
                         dialog.showResponsive()
                     }
             }
+            if (!state.busy && state.message.startsWith("已替换")) {
+                findViewById<EditText>(R.id.editLogLimit).setText(ExecutionLogStore.get(this).limit().toString())
+            }
+        }
+    }
+
+    private fun setupNightModeSpinner() {
+        val options = listOf(
+            AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM to "跟随系统",
+            AppCompatDelegate.MODE_NIGHT_NO to "浅色模式",
+            AppCompatDelegate.MODE_NIGHT_YES to "深色模式",
+        )
+        val spinner = findViewById<Spinner>(R.id.spinnerNightMode)
+        spinner.adapter = ArrayAdapter(this, R.layout.item_spinner_selected, options.map { it.second })
+            .apply { setDropDownViewResource(R.layout.item_spinner_dropdown) }
+        val current = AppPrefs.nightMode(this)
+        initializingNightMode = true
+        spinner.setSelection(options.indexOfFirst { it.first == current }.coerceAtLeast(0))
+        spinner.post { initializingNightMode = false }
+        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (initializingNightMode) return
+                val mode = options[position].first
+                if (mode != AppPrefs.nightMode(this@SettingsActivity)) {
+                    AppPrefs.setNightMode(this@SettingsActivity, mode)
+                }
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
     }
 
@@ -116,14 +238,28 @@ class SettingsActivity : AppCompatActivity() {
         val content = findViewById<View>(R.id.settingsScrollContent)
         val base = resources.getDimensionPixelSize(R.dimen.settings_content_bottom_padding)
         val extra = BottomNavHelper.bottomPaddingForFloating(this)
-        content.setPadding(content.paddingLeft, content.paddingTop,
-            content.paddingRight, base + extra)
+        content.setPadding(
+            content.paddingLeft,
+            content.paddingTop,
+            content.paddingRight,
+            base + extra,
+        )
+    }
+
+    private fun updateEnvironmentSummary() {
+        val fresh = DiagnosticsUi.isEngineFresh()
+        findViewById<TextView>(R.id.textEnvironmentSummary).text = if (fresh) {
+            "引擎通信：近期有通信 · LSPosed 作用域请在管理器中核对"
+        } else {
+            "引擎通信：状态未知 · LSPosed 作用域无法直接确认"
+        }
     }
 
     private fun updateNotificationStatus() {
         val blocked = AppPrefs.notifyExecution(this) && !ExecutionNotifications.permitted(this)
         findViewById<TextView>(R.id.textNotificationStatus).setText(
-            if (blocked) R.string.execution_notify_blocked else R.string.execution_notify_note)
+            if (blocked) R.string.execution_notify_blocked else R.string.execution_notify_note,
+        )
         findViewById<View>(R.id.btnNotificationSettings).visibility = if (blocked) View.VISIBLE else View.GONE
     }
 
@@ -149,7 +285,8 @@ class SettingsActivity : AppCompatActivity() {
     private fun updateWebDavHints() {
         val jianguoyun = config().isJianguoyun
         findViewById<TextInputLayout>(R.id.inputWebDavUsername).setHint(
-            if (jianguoyun) R.string.webdav_jianguoyun_username else R.string.webdav_username)
+            if (jianguoyun) R.string.webdav_jianguoyun_username else R.string.webdav_username,
+        )
         findViewById<TextInputLayout>(R.id.inputWebDavPassword).apply {
             setHint(if (jianguoyun) R.string.webdav_jianguoyun_password else R.string.webdav_password)
             helperText = if (jianguoyun) getString(R.string.webdav_jianguoyun_password_hint) else null
@@ -178,14 +315,26 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        AutomaticBackup.prefs(this).registerOnSharedPreferenceChangeListener(backupListener)
+        contentResolver.registerContentObserver(RuleConfigContract.URI, false, configurationObserver)
+        refreshAutomaticBackup()
+        AutomationPauseUi.refresh(this)
+        updateEnvironmentSummary()
         BottomNavHelper.apply(this, findViewById(R.id.bottomNav), ::applyContentBottomPadding)
         applyContentBottomPadding()
         updateNotificationStatus()
     }
 
     override fun onPause() {
+        AutomaticBackup.prefs(this).unregisterOnSharedPreferenceChangeListener(backupListener)
+        contentResolver.unregisterContentObserver(configurationObserver)
         model.draft = config()
         super.onPause()
+    }
+
+    private fun refreshAutomaticBackup() {
+        findViewById<SwitchMaterial>(R.id.switchAutomaticBackup).isChecked = AutomaticBackup.enabled(this)
+        findViewById<TextView>(R.id.textAutomaticBackup).text = AutomaticBackup.status(this)
     }
 
     override fun onDestroy() {

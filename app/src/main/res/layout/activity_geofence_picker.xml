@@ -10,12 +10,12 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:minHeight="56dp"
         android:background="@color/card_bg"
         android:gravity="center_vertical"
+        android:minHeight="56dp"
         android:orientation="horizontal"
-        android:paddingStart="8dp"
-        android:paddingEnd="12dp">
+        android:paddingStart="6dp"
+        android:paddingEnd="14dp">
 
         <ImageButton
             android:id="@+id/btnGeofenceBack"
@@ -30,8 +30,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:paddingStart="8dp"
-            android:paddingEnd="8dp"
+            android:paddingHorizontal="6dp"
             android:text="@string/geofence_title"
             android:textColor="@color/text_title"
             android:textSize="18sp"
@@ -39,42 +38,43 @@
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnGeofenceSave"
-            style="@style/Widget.MaterialComponents.Button.TextButton"
+            style="@style/Widget.AutoTaskLite.Button.Primary"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:minWidth="64dp"
+            android:minHeight="44dp"
+            android:paddingHorizontal="16dp"
             android:text="@string/geofence_confirm"
-            app:icon="@android:drawable/ic_menu_save"
-            app:iconGravity="textStart" />
+            app:icon="@drawable/ic_save"
+            app:iconSize="18dp" />
     </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/divider_color" />
 
     <androidx.core.widget.NestedScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:fillViewport="true"
         android:clipToPadding="false"
+        android:fillViewport="true"
         android:paddingBottom="24dp">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical">
+            android:orientation="vertical"
+            android:padding="@dimen/page_horizontal_padding">
 
             <com.google.android.material.textfield.TextInputLayout
                 android:id="@+id/layoutPlaceSearch"
                 style="@style/Widget.AutoTaskLite.TextInput"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginHorizontal="16dp"
-                android:layout_marginTop="12dp"
                 android:hint="@string/geofence_search_hint"
-                app:boxCornerRadiusBottomEnd="8dp"
-                app:boxCornerRadiusBottomStart="8dp"
-                app:boxCornerRadiusTopEnd="8dp"
-                app:boxCornerRadiusTopStart="8dp"
                 app:endIconContentDescription="@string/geofence_search"
-                app:endIconDrawable="@android:drawable/ic_menu_search"
+                app:endIconDrawable="@drawable/ic_search"
                 app:endIconMode="custom">
 
                 <com.google.android.material.textfield.TextInputEditText
@@ -92,67 +92,114 @@
                 android:id="@+id/textGeofenceStatus"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginHorizontal="16dp"
-                android:layout_marginVertical="8dp"
+                android:layout_marginTop="8dp"
                 android:accessibilityLiveRegion="polite"
-                android:textColor="@color/text_muted"
+                android:background="@drawable/bg_item_chip"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="8dp"
+                android:textColor="@color/text_body"
                 android:textSize="13sp"
                 android:visibility="gone" />
 
-            <FrameLayout
+            <!-- Map Card -->
+            <com.google.android.material.card.MaterialCardView
+                style="@style/Widget.AutoTaskLite.Card"
                 android:layout_width="match_parent"
-                android:layout_height="@dimen/geofence_map_height"
-                android:layout_marginTop="12dp">
-
-                <org.osmdroid.views.MapView
-                    android:id="@+id/geofenceMap"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent" />
-
-                <ImageButton
-                    android:id="@+id/btnCurrentPlace"
-                    android:layout_width="48dp"
-                    android:layout_height="48dp"
-                    android:layout_gravity="top|end"
-                    android:layout_margin="12dp"
-                    android:background="@drawable/bg_spinner"
-                    android:contentDescription="@string/geofence_current_place"
-                    android:elevation="2dp"
-                    android:padding="12dp"
-                    android:src="@android:drawable/ic_menu_mylocation"
-                    android:tooltipText="@string/geofence_current_place" />
-
-                <TextView
-                    android:id="@+id/textMapAttribution"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="bottom|start"
-                    android:background="@color/card_bg"
-                    android:paddingHorizontal="6dp"
-                    android:paddingVertical="4dp"
-                    android:text="@string/geofence_map_attribution"
-                    android:textColor="@color/text_body"
-                    android:textSize="11sp" />
-            </FrameLayout>
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnMapSource"
-                style="@style/Widget.MaterialComponents.Button.TextButton"
-                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_gravity="end"
-                android:layout_marginEnd="12dp"
-                android:minHeight="48dp"
-                android:contentDescription="@string/geofence_map_source"
-                android:text="@string/geofence_map_standard"
-                app:icon="@drawable/ic_layers" />
+                android:layout_marginTop="10dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <FrameLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/geofence_map_height">
+
+                        <org.osmdroid.views.MapView
+                            android:id="@+id/geofenceMap"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent" />
+
+                        <TextView
+                            android:id="@+id/textMapTapHint"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_gravity="top|start"
+                            android:layout_margin="10dp"
+                            android:background="@drawable/bg_spinner"
+                            android:elevation="2dp"
+                            android:paddingHorizontal="10dp"
+                            android:paddingVertical="5dp"
+                            android:text="点击地图选点"
+                            android:textColor="@color/text_title"
+                            android:textSize="12sp" />
+
+                        <ImageButton
+                            android:id="@+id/btnCurrentPlace"
+                            android:layout_width="44dp"
+                            android:layout_height="44dp"
+                            android:layout_gravity="top|end"
+                            android:layout_margin="10dp"
+                            android:background="@drawable/bg_spinner"
+                            android:contentDescription="@string/geofence_current_place"
+                            android:elevation="2dp"
+                            android:padding="10dp"
+                            android:src="@drawable/ic_my_location"
+                            android:tooltipText="@string/geofence_current_place"
+                            app:tint="@color/primary" />
+
+                        <TextView
+                            android:id="@+id/textMapAttribution"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_gravity="bottom|start"
+                            android:layout_margin="6dp"
+                            android:background="@drawable/bg_spinner"
+                            android:paddingHorizontal="8dp"
+                            android:paddingVertical="3dp"
+                            android:text="@string/geofence_map_attribution"
+                            android:textColor="@color/text_body"
+                            android:textSize="11sp" />
+                    </FrameLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="12dp"
+                        android:paddingVertical="4dp">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="地图图层"
+                            android:textColor="@color/text_muted"
+                            android:textSize="12sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnMapSource"
+                            style="@style/Widget.AutoTaskLite.Button.Text"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:contentDescription="@string/geofence_map_source"
+                            android:minHeight="42dp"
+                            android:text="@string/geofence_map_standard"
+                            android:textSize="13sp"
+                            app:icon="@drawable/ic_layers"
+                            app:iconSize="16dp" />
+                    </LinearLayout>
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
 
             <LinearLayout
                 android:id="@+id/layoutMapStatus"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginHorizontal="16dp"
-                android:layout_marginBottom="12dp"
+                android:layout_marginTop="8dp"
                 android:background="@drawable/bg_item_chip"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
@@ -166,181 +213,204 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:accessibilityLiveRegion="polite"
-                    android:paddingVertical="8dp"
+                    android:paddingVertical="6dp"
                     android:textColor="@color/text_body"
                     android:textSize="13sp" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnMapRetry"
-                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                    style="@style/Widget.AutoTaskLite.Button.Text"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:minHeight="48dp"
+                    android:minHeight="44dp"
                     android:text="@string/geofence_map_retry"
                     android:visibility="gone" />
             </LinearLayout>
 
-            <LinearLayout
+            <!-- Selected Point & Radius & Transition Card -->
+            <com.google.android.material.card.MaterialCardView
+                style="@style/Widget.AutoTaskLite.Card"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:background="@color/card_bg"
-                android:orientation="vertical"
-                android:padding="16dp">
+                android:layout_marginTop="12dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:id="@+id/textSelectedPlace"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="@string/geofence_no_place"
+                                android:textColor="@color/text_title"
+                                android:textSize="16sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/textSelectedCoordinates"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:textColor="@color/text_muted"
+                                android:textIsSelectable="true"
+                                android:textSize="13sp"
+                                android:visibility="gone" />
+                        </LinearLayout>
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnEnterCoordinates"
+                            style="@style/Widget.AutoTaskLite.Button.Outlined"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:minHeight="44dp"
+                            android:text="@string/geofence_coordinates"
+                            android:textSize="13sp"
+                            app:icon="@drawable/ic_edit"
+                            app:iconSize="16dp" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginVertical="12dp"
+                        android:background="@color/divider_color" />
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        android:id="@+id/layoutGeofenceRadius"
+                        style="@style/Widget.AutoTaskLite.TextInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:hint="@string/geofence_radius"
+                        app:suffixText="@string/geofence_meters">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/editGeofenceRadius"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:inputType="numberDecimal"
+                            android:maxLength="12"
+                            android:selectAllOnFocus="true"
+                            android:singleLine="true"
+                            android:textSize="15sp" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderGeofenceRadius"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:contentDescription="@string/geofence_radius"
+                        android:stepSize="1"
+                        android:valueFrom="0"
+                        android:valueTo="1000"
+                        app:labelBehavior="gone" />
+
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/chipsGeofenceRadius"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        app:chipSpacingHorizontal="8dp"
+                        app:singleSelection="true">
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipRadius100"
+                            style="@style/Widget.MaterialComponents.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/geofence_radius_100" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipRadius200"
+                            style="@style/Widget.MaterialComponents.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/geofence_radius_200" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipRadius500"
+                            style="@style/Widget.MaterialComponents.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/geofence_radius_500" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipRadius1000"
+                            style="@style/Widget.MaterialComponents.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/geofence_radius_1000" />
+                    </com.google.android.material.chip.ChipGroup>
 
                     <TextView
-                        android:id="@+id/textSelectedPlace"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:layout_marginEnd="8dp"
-                        android:text="@string/geofence_no_place"
-                        android:textColor="@color/text_title"
-                        android:textSize="16sp"
-                        android:textStyle="bold" />
+                        style="@style/Widget.AutoTaskLite.FieldLabel"
+                        android:layout_marginTop="14dp"
+                        android:layout_marginBottom="4dp"
+                        android:text="@string/geofence_transition" />
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnEnterCoordinates"
-                        style="@style/Widget.MaterialComponents.Button.TextButton"
-                        android:layout_width="wrap_content"
+                    <RadioGroup
+                        android:id="@+id/radioGeofenceDirection"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="@string/geofence_coordinates"
-                        app:icon="@android:drawable/ic_menu_edit" />
+                        android:checkedButton="@id/radioGeofenceAny"
+                        android:orientation="vertical">
+
+                        <RadioButton
+                            android:id="@+id/radioGeofenceEnter"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="44dp"
+                            android:text="@string/geofence_enter" />
+
+                        <RadioButton
+                            android:id="@+id/radioGeofenceExit"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="44dp"
+                            android:text="@string/geofence_exit" />
+
+                        <RadioButton
+                            android:id="@+id/radioGeofenceInside"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="44dp"
+                            android:text="@string/geofence_inside" />
+
+                        <RadioButton
+                            android:id="@+id/radioGeofenceOutside"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="44dp"
+                            android:text="@string/geofence_outside" />
+
+                        <RadioButton
+                            android:id="@+id/radioGeofenceAny"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="44dp"
+                            android:text="@string/geofence_any" />
+                    </RadioGroup>
+
+                    <TextView
+                        style="@style/Widget.AutoTaskLite.SectionHint"
+                        android:layout_marginTop="6dp"
+                        android:text="围栏判断依赖系统定位服务；位置不可用或已过期时，不会将未知位置误判为围栏外。" />
                 </LinearLayout>
-
-                <TextView
-                    android:id="@+id/textSelectedCoordinates"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="8dp"
-                    android:textColor="@color/text_muted"
-                    android:textSize="13sp"
-                    android:textIsSelectable="true"
-                    android:visibility="gone" />
-
-                <com.google.android.material.textfield.TextInputLayout
-                    android:id="@+id/layoutGeofenceRadius"
-                    style="@style/Widget.AutoTaskLite.TextInput"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:hint="@string/geofence_radius"
-                    app:suffixText="@string/geofence_meters">
-
-                    <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/editGeofenceRadius"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="numberDecimal"
-                        android:maxLength="12"
-                        android:selectAllOnFocus="true"
-                        android:singleLine="true"
-                        android:textSize="16sp" />
-                </com.google.android.material.textfield.TextInputLayout>
-
-                <com.google.android.material.slider.Slider
-                    android:id="@+id/sliderGeofenceRadius"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:contentDescription="@string/geofence_radius"
-                    android:stepSize="1"
-                    android:valueFrom="0"
-                    android:valueTo="1000"
-                    app:labelBehavior="gone" />
-
-                <com.google.android.material.chip.ChipGroup
-                    android:id="@+id/chipsGeofenceRadius"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    app:chipSpacingHorizontal="8dp"
-                    app:singleSelection="true">
-
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/chipRadius100"
-                        style="@style/Widget.MaterialComponents.Chip.Filter"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/geofence_radius_100" />
-
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/chipRadius200"
-                        style="@style/Widget.MaterialComponents.Chip.Filter"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/geofence_radius_200" />
-
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/chipRadius500"
-                        style="@style/Widget.MaterialComponents.Chip.Filter"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/geofence_radius_500" />
-
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/chipRadius1000"
-                        style="@style/Widget.MaterialComponents.Chip.Filter"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/geofence_radius_1000" />
-                </com.google.android.material.chip.ChipGroup>
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:layout_marginBottom="8dp"
-                    android:text="@string/geofence_transition"
-                    android:textColor="@color/text_title"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
-
-                <RadioGroup
-                    android:id="@+id/radioGeofenceDirection"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:checkedButton="@id/radioGeofenceAny"
-                    android:orientation="vertical">
-
-                    <RadioButton
-                        android:id="@+id/radioGeofenceEnter"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:minHeight="48dp"
-                        android:text="@string/geofence_enter" />
-
-                    <RadioButton
-                        android:id="@+id/radioGeofenceExit"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:minHeight="48dp"
-                        android:text="@string/geofence_exit" />
-
-                    <RadioButton
-                        android:id="@+id/radioGeofenceInside"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:minHeight="48dp"
-                        android:text="@string/geofence_inside" />
-
-                    <RadioButton
-                        android:id="@+id/radioGeofenceOutside"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:minHeight="48dp"
-                        android:text="@string/geofence_outside" />
-
-                    <RadioButton
-                        android:id="@+id/radioGeofenceAny"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:minHeight="48dp"
-                        android:text="@string/geofence_any" />
-                </RadioGroup>
-            </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
 </LinearLayout>
