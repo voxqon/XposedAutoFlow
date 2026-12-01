@@ -1,0 +1,161 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag (for example, v1.3.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.prepare.outputs.commit }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Validate version tag
+        run: |
+          if [[ ! $RELEASE_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo '::error::Expected a tag like v1.3.0 or v1.3.0-rc.1.'
+            exit 1
+          fi
+
+      - name: Check out tagged source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Generate release notes from commits
+        id: prepare
+        run: |
+          commit=$(git rev-parse --verify HEAD)
+          if [[ $(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}") != "$commit" ]]; then
+            echo '::error::The version tag does not point to the checked-out commit.'
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/autoflow-release"
+          range=HEAD
+          if previous_tag=$(git describe --tags --abbrev=0 --first-parent --match 'v[0-9]*.[0-9]*.[0-9]*' 'HEAD^' 2>/dev/null); then
+            range="$previous_tag..HEAD"
+          fi
+          {
+            printf '## 提交记录\n\n'
+            git log --format='- %s (`%h`)' "$range" --
+          } > "$RUNNER_TEMP/autoflow-release/notes.md"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Test and build release APK
+        run: |
+          : "${ANDROID_HOME:?Android SDK is not configured}"
+          build_tools="$ANDROID_HOME/build-tools/34.0.0"
+          if [[ ! -r "$ANDROID_HOME/platforms/android-34/android.jar" || ! -x "$build_tools/apksigner" || ! -x "$build_tools/aapt2" ]]; then
+            echo '::error::Android SDK Platform 34 and Build Tools 34.0.0 are required.'
+            exit 1
+          fi
+          AUTOFLOW_VERSION_NAME="${RELEASE_TAG#v}" \
+            bash gradlew --no-daemon :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          badging=$("$build_tools/aapt2" dump badging "$apk")
+          version=$(sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p" <<< "$badging")
+          if [[ "$version" != "${RELEASE_TAG#v}" ]]; then
+            echo '::error::The APK versionName must match the version tag (without v).'
+            exit 1
+          fi
+
+      - name: Sign and verify APK
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          : "${RELEASE_KEYSTORE_BASE64:?Configure the RELEASE_KEYSTORE_BASE64 secret}"
+          : "${RELEASE_STORE_PASSWORD:?Configure the RELEASE_STORE_PASSWORD secret}"
+          : "${RELEASE_KEY_ALIAS:?Configure the RELEASE_KEY_ALIAS secret}"
+          : "${RELEASE_KEY_PASSWORD:?Configure the RELEASE_KEY_PASSWORD secret}"
+          apksigner="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          keystore=$(mktemp "$RUNNER_TEMP/autoflow-keystore.XXXXXX")
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          unset RELEASE_KEYSTORE_BASE64
+          apk="$RUNNER_TEMP/autoflow-release/XposedAutoFlow-${RELEASE_TAG#v}.apk"
+          "$apksigner" sign --ks "$keystore" --ks-key-alias "$RELEASE_KEY_ALIAS" \
+            --ks-pass env:RELEASE_STORE_PASSWORD --key-pass env:RELEASE_KEY_PASSWORD \
+            --v4-signing-enabled false --out "$apk" app/build/outputs/apk/release/app-release-unsigned.apk
+          "$apksigner" verify "$apk"
+
+      - name: Upload release files
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ env.RELEASE_TAG }}
+          path: ${{ runner.temp }}/autoflow-release
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download release files
+        uses: actions/download-artifact@v8
+        with:
+          name: release-${{ env.RELEASE_TAG }}
+          path: release
+
+      - name: Publish APK to GitHub Releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILT_COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          remote_commit=$(gh api "repos/$GH_REPO/commits/refs/tags/$RELEASE_TAG" --jq '.sha')
+          if [[ "$remote_commit" != "$BUILT_COMMIT" ]]; then
+            echo '::error::The remote tag no longer points to the built commit.'
+            exit 1
+          fi
+
+          apk_name="XposedAutoFlow-${RELEASE_TAG#v}.apk"
+          apk="release/$apk_name"
+          notes=release/notes.md
+          prerelease=false
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            prerelease=true
+          fi
+          if existing=$(gh release view "$RELEASE_TAG" --json isDraft,assets 2>/dev/null); then
+            if jq -e '.isDraft' <<< "$existing" > /dev/null; then
+              gh release upload "$RELEASE_TAG" "$apk" --clobber
+              gh release edit "$RELEASE_TAG" --draft=false --prerelease="$prerelease" --title "$RELEASE_TAG" --notes-file "$notes"
+            elif ! jq -e --arg name "$apk_name" 'any(.assets[]; .name == $name and .state == "uploaded")' <<< "$existing" > /dev/null; then
+              gh release upload "$RELEASE_TAG" "$apk" --clobber
+            fi
+          else
+            gh release create "$RELEASE_TAG" "$apk" --verify-tag --prerelease="$prerelease" --title "$RELEASE_TAG" --notes-file "$notes"
+          fi

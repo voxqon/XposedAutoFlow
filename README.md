@@ -94,6 +94,28 @@ Debug APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。未配置签名�
 
 `tools/verify-release.ps1` 可检查 Release APK 的 Xposed 入口和运行时资源；签名 APK 可通过 `-Apk` 参数指定。单元测试和静态检查不能代替目标设备上的 LSPosed 验证。
 
+## 通过 Git 标签发布
+
+首次发布前，在 GitHub 仓库的 **Settings → Secrets and variables → Actions** 配置以下仓库 Secrets。使用与已发布 APK 相同的签名密钥，才能覆盖升级。
+
+| Secret | 内容 |
+| --- | --- |
+| `RELEASE_KEYSTORE_BASE64` | 发布密钥库文件的单行 Base64 |
+| `RELEASE_STORE_PASSWORD` | 密钥库密码 |
+| `RELEASE_KEY_ALIAS` | 签名密钥别名 |
+| `RELEASE_KEY_PASSWORD` | 签名密钥密码 |
+
+每次发布先在 `app/build.gradle.kts` 提高 `versionCode` 并提交。工作流按标签设置 APK 的 `versionName`，例如 `v1.3.0` 对应 `1.3.0`。
+
+```sh
+git tag -a v1.3.0 -m "Release v1.3.0"
+git push origin main refs/tags/v1.3.0
+```
+
+推送标签后，GitHub Actions 运行单元测试和 Lint，构建并验证签名，然后把 `XposedAutoFlow-1.3.0.apk` 上传至 GitHub Release。发布说明取自上一版本标签以来的提交标题和短 SHA。`v1.3.0-rc.1` 这类标签会发布为预发行版。
+
+也可以在 **Actions → Release → Run workflow** 中输入已有标签来重新构建。已发布的 Release 及其成功上传的同名 APK 会保留。
+
 ## 常见问题
 
 - **模块未生效**：确认已在 LSPosed 中启用模块、勾选系统框架作用域并重启设备，查看 `XposedAutoFlow` 日志。
