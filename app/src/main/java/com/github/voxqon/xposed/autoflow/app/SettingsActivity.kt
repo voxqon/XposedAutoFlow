@@ -2,13 +2,17 @@ package com.github.voxqon.xposed.autoflow.app
 
 import android.content.SharedPreferences
 import android.database.ContentObserver
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -17,6 +21,13 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
+import androidx.core.view.AccessibilityDelegateCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.core.view.doOnPreDraw
+import androidx.core.widget.NestedScrollView
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.ViewModelProvider
 import com.github.voxqon.xposed.autoflow.R
@@ -32,6 +43,30 @@ import com.google.android.material.switchmaterial.SwitchMaterial
 import com.google.android.material.textfield.TextInputLayout
 
 class SettingsActivity : AppCompatActivity() {
+    private enum class Section(val headerId: Int, val bodyId: Int, val icon: Int, val title: Int, val summary: Int) {
+        AUTOMATION(
+            R.id.headerAutomation, R.id.bodyAutomation, R.drawable.ic_shield,
+            R.string.settings_section_automation, R.string.settings_section_automation_summary,
+        ),
+        APPEARANCE(
+            R.id.headerAppearance, R.id.bodyAppearance, R.drawable.ic_tune,
+            R.string.settings_section_appearance, R.string.settings_section_appearance_summary,
+        ),
+        LOGS(
+            R.id.headerLogs, R.id.bodyLogs, R.drawable.ic_log,
+            R.string.settings_section_logs, R.string.settings_section_logs_summary,
+        ),
+        LOCAL_BACKUP(
+            R.id.headerLocalBackup, R.id.bodyLocalBackup, R.drawable.ic_save,
+            R.string.settings_section_local_backup, R.string.settings_section_local_backup_summary,
+        ),
+        WEBDAV(
+            R.id.headerWebDav, R.id.bodyWebDav, R.drawable.ic_upload,
+            R.string.webdav_title, R.string.settings_section_webdav_summary,
+        ),
+    }
+
+    private var expandedSection: Section? = null
     private lateinit var model: SettingsViewModel
     private var restoreDialog: AlertDialog? = null
     private var updatingIcon = false
@@ -43,6 +78,7 @@ class SettingsActivity : AppCompatActivity() {
         override fun onChange(selfChange: Boolean) {
             AutomationPauseUi.refresh(this@SettingsActivity)
             updateEnvironmentSummary()
+            updateShellStatus()
         }
     }
     private val notificationPermission = ExecutionNotificationPermission(this) { updateNotificationStatus() }
@@ -62,7 +98,16 @@ class SettingsActivity : AppCompatActivity() {
         AppPrefs.applyNightMode(this)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_settings)
+        setupSections(savedInstanceState)
         AutomationPauseUi.bind(this)
+        val shellToggle = findViewById<SwitchMaterial>(R.id.btnShellToggle)
+        shellToggle.setOnCheckedChangeListener { _, checked ->
+            val allowed = AppPrefs.shellAllowed(this)
+            if (checked != allowed) {
+                shellToggle.isChecked = allowed
+                confirmShellChange(allowed)
+            }
+        }
 
         val automatic = findViewById<SwitchMaterial>(R.id.switchAutomaticBackup)
         automatic.setOnClickListener {
@@ -158,19 +203,12 @@ class SettingsActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.btnRestoreWebDav).setOnClickListener { runOperation("下载备份") }
         model.state.observe(this) { state ->
-            findViewById<View>(R.id.progressWebDav).visibility = if (state.busy) View.VISIBLE else View.GONE
+            findViewById<View>(R.id.progressWebDav).visibility =
+                if (state.busy && !state.isLocal) View.VISIBLE else View.GONE
             val canOperate = !state.busy && state.pendingRestore == null
             operationButtons.forEach { findViewById<View>(it).isEnabled = canOperate }
-            findViewById<TextView>(R.id.textWebDavStatus).apply {
-                text = state.message
-                visibility = if (state.message.isBlank()) View.GONE else View.VISIBLE
-                setTextColor(
-                    ContextCompat.getColor(
-                        this@SettingsActivity,
-                        if (state.failed) R.color.accent_danger else R.color.text_body,
-                    ),
-                )
-            }
+            showBackupStatus(R.id.textLocalBackupStatus, state, visible = state.isLocal)
+            showBackupStatus(R.id.textWebDavStatus, state, visible = !state.isLocal)
             val backup = state.pendingRestore
             if (backup != null && restoreDialog == null) {
                 val preview = buildString {
@@ -206,6 +244,88 @@ class SettingsActivity : AppCompatActivity() {
             if (!state.busy && state.message.startsWith("已替换")) {
                 findViewById<EditText>(R.id.editLogLimit).setText(ExecutionLogStore.get(this).limit().toString())
             }
+        }
+    }
+
+    private fun setupSections(savedInstanceState: Bundle?) {
+        val expandedHeaderId = savedInstanceState?.getInt(STATE_EXPANDED_HEADER)
+        expandedSection = Section.entries.firstOrNull { it.headerId == expandedHeaderId }
+        for (section in Section.entries) {
+            val header = findViewById<View>(section.headerId)
+            val title = getText(section.title)
+            val summary = getText(section.summary)
+            header.findViewById<TextView>(R.id.settingsSectionTitle).text = title
+            header.findViewById<TextView>(R.id.settingsSectionSummary).text = summary
+            header.findViewById<ImageView>(R.id.settingsSectionIcon).setImageResource(section.icon)
+            header.contentDescription = getString(R.string.settings_section_description, title, summary)
+            ViewCompat.setAccessibilityHeading(header, true)
+            ViewCompat.setAccessibilityDelegate(header, object : AccessibilityDelegateCompat() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Button::class.java.name
+                }
+            })
+            updateSection(section, section == expandedSection, animate = false)
+            header.setOnClickListener {
+                val previous = expandedSection
+                expandedSection = section.takeUnless { it == previous }
+                previous?.let { updateSection(it, expanded = false, animate = true) }
+                if (expandedSection == section) {
+                    updateSection(section, expanded = true, animate = true)
+                    keepSectionHeaderInView(section, header)
+                }
+            }
+        }
+    }
+
+    private fun updateSection(section: Section, expanded: Boolean, animate: Boolean) {
+        val header = findViewById<View>(section.headerId)
+        val body = findViewById<View>(section.bodyId)
+        if (!expanded) {
+            val focused = body.findFocus()
+            if (focused is EditText) {
+                WindowCompat.getInsetsController(window, focused).hide(WindowInsetsCompat.Type.ime())
+                focused.clearFocus()
+            }
+        }
+        body.visibility = if (expanded) View.VISIBLE else View.GONE
+        header.isActivated = expanded
+        ViewCompat.setStateDescription(
+            header, getText(if (expanded) R.string.settings_section_expanded else R.string.settings_section_collapsed),
+        )
+
+        val arrow = header.findViewById<View>(R.id.settingsSectionArrow)
+        val angle = if (expanded) 180f else 0f
+        arrow.animate().cancel()
+        if (animate) arrow.animate().rotation(angle).setDuration(180L).start()
+        else arrow.rotation = angle
+    }
+
+    private fun keepSectionHeaderInView(section: Section, header: View) {
+        val scroll = findViewById<NestedScrollView>(R.id.settingsScroll)
+        val content = findViewById<ViewGroup>(R.id.settingsScrollContent)
+        scroll.doOnPreDraw {
+            if (expandedSection != section) return@doOnPreDraw
+            val bounds = Rect()
+            header.getDrawingRect(bounds)
+            content.offsetDescendantRectToMyCoords(header, bounds)
+            if (bounds.top < scroll.scrollY || bounds.bottom + header.height > scroll.scrollY + scroll.height) {
+                scroll.smoothScrollTo(0, (bounds.top - content.paddingTop).coerceAtLeast(0))
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt(STATE_EXPANDED_HEADER, expandedSection?.headerId ?: View.NO_ID)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun showBackupStatus(id: Int, state: BackupUiState, visible: Boolean) {
+        findViewById<TextView>(id).apply {
+            text = if (visible) state.message else ""
+            visibility = if (text.isBlank()) View.GONE else View.VISIBLE
+            val color = if (state.failed) R.color.accent_danger else R.color.text_body
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, color))
         }
     }
 
@@ -261,6 +381,29 @@ class SettingsActivity : AppCompatActivity() {
             if (blocked) R.string.execution_notify_blocked else R.string.execution_notify_note,
         )
         findViewById<View>(R.id.btnNotificationSettings).visibility = if (blocked) View.VISIBLE else View.GONE
+    }
+
+    private fun confirmShellChange(allowed: Boolean) {
+        val next = !allowed
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.shell_high_privilege_actions)
+            .setMessage(getString(R.string.shell_warning) + "\n\n当前状态：${if (allowed) "已开启" else "已关闭"} → ${if (next) "开启" else "关闭"}")
+            .setPositiveButton(if (next) "确认开启" else "确认关闭") { _, _ ->
+                AppPrefs.setShellAllowed(this, next)
+                updateShellStatus()
+            }
+            .setNegativeButton("取消", null)
+            .showResponsive()
+    }
+
+    private fun updateShellStatus() {
+        val allowed = AppPrefs.shellAllowed(this)
+        findViewById<SwitchMaterial>(R.id.btnShellToggle).isChecked = allowed
+        findViewById<TextView>(R.id.textShellDesc).apply {
+            setText(if (allowed) R.string.shell_enabled else R.string.shell_disabled)
+            val color = if (allowed) R.color.accent_warning else R.color.text_muted
+            setTextColor(ContextCompat.getColor(context, color))
+        }
     }
 
     private fun saveLogLimit() {
@@ -320,6 +463,7 @@ class SettingsActivity : AppCompatActivity() {
         refreshAutomaticBackup()
         AutomationPauseUi.refresh(this)
         updateEnvironmentSummary()
+        updateShellStatus()
         BottomNavHelper.apply(this, findViewById(R.id.bottomNav), ::applyContentBottomPadding)
         applyContentBottomPadding()
         updateNotificationStatus()
@@ -341,5 +485,9 @@ class SettingsActivity : AppCompatActivity() {
         restoreDialog?.dismiss()
         restoreDialog = null
         super.onDestroy()
+    }
+
+    private companion object {
+        const val STATE_EXPANDED_HEADER = "settings_expanded_header"
     }
 }

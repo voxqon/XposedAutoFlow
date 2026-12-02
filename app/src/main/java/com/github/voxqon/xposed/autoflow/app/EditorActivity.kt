@@ -998,7 +998,7 @@ class EditorActivity : AppCompatActivity() {
             selectedRuleMode() == RuleMode.STATEFUL && conditions.any { it.type == ConditionType.TIME_RANGE } && exitConditions.isEmpty() ->
                 "提示：触发条件中的「时间范围」只限制何时能触发，不会在时段结束时自动退出；如需自动恢复请添加退出条件。"
             actions.any { it.type == ActionType.SHELL } && !AppPrefs.shellAllowed(this) ->
-                "提示：规则包含 Shell 动作，但首页全局 Shell 开关当前已关闭，执行时将被跳过。"
+                getString(R.string.shell_action_disabled_hint)
             else -> null
         }
         warningView.visibility = if (warning == null) View.GONE else View.VISIBLE

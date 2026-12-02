@@ -126,60 +126,6 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <!-- Compact status + Shell banner -->
-            <LinearLayout
-                android:id="@+id/cardShellBanner"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:background="@drawable/bg_item_chip"
-                android:gravity="center_vertical"
-                android:minHeight="54dp"
-                android:orientation="horizontal"
-                android:paddingStart="12dp"
-                android:paddingEnd="8dp"
-                android:paddingVertical="6dp">
-
-                <ImageView
-                    android:id="@+id/iconShellBanner"
-                    android:layout_width="20dp"
-                    android:layout_height="20dp"
-                    android:importantForAccessibility="no"
-                    android:src="@drawable/ic_shield" />
-
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginHorizontal="10dp"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="Shell 高权限动作"
-                        android:textColor="@color/text_title"
-                        android:textSize="13sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/textShellDesc"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:text="@string/shell_disabled"
-                        android:textColor="@color/text_muted"
-                        android:textSize="12sp" />
-                </LinearLayout>
-
-                <com.google.android.material.switchmaterial.SwitchMaterial
-                    android:id="@+id/btnShellToggle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:contentDescription="@string/shell_toggle"
-                    android:minHeight="48dp" />
-            </LinearLayout>
-
             <!-- Search bar -->
             <LinearLayout
                 android:layout_width="match_parent"

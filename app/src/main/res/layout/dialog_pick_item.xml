@@ -79,7 +79,7 @@
             android:background="@drawable/bg_pill_warning"
             android:paddingHorizontal="12dp"
             android:paddingVertical="8dp"
-            android:text="提示：首页的「Shell 高权限动作」当前已关闭。该动作可保存，但执行时会被跳过，直到您在首页开启该开关。"
+            android:text="@string/shell_action_disabled_hint"
             android:textColor="@color/tag_exit_condition_text"
             android:textSize="12sp"
             android:visibility="gone" />

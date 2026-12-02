@@ -14,7 +14,6 @@ import com.github.voxqon.xposed.autoflow.model.Condition
 import com.github.voxqon.xposed.autoflow.model.ConditionType
 import com.github.voxqon.xposed.autoflow.model.Rule
 import com.github.voxqon.xposed.autoflow.model.RuleMode
-import com.google.android.material.switchmaterial.SwitchMaterial
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -30,38 +29,6 @@ import org.robolectric.shadows.ShadowDialog
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28, 34], qualifiers = "w320dp-h568dp")
 class MainActivityTest {
-    @Test
-    fun shellSwitchOnlyChangesAfterConfirmationAndCancellationKeepsTheSavedState() {
-        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
-        val activity = controller.get()
-        val toggle = activity.findViewById<SwitchMaterial>(R.id.btnShellToggle)
-        assertFalse(toggle.isChecked)
-
-        toggle.performClick()
-        shadowOf(Looper.getMainLooper()).idle()
-        val cancelled = ShadowDialog.getLatestDialog() as AlertDialog
-        assertFalse(AppPrefs.shellAllowed(activity))
-        assertFalse(toggle.isChecked)
-        cancelled.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
-        shadowOf(Looper.getMainLooper()).idle()
-        assertFalse(toggle.isChecked)
-
-        toggle.performClick()
-        shadowOf(Looper.getMainLooper()).idle()
-        (ShadowDialog.getLatestDialog() as AlertDialog).getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-        shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(AppPrefs.shellAllowed(activity))
-        assertTrue(toggle.isChecked)
-
-        toggle.performClick()
-        shadowOf(Looper.getMainLooper()).idle()
-        (ShadowDialog.getLatestDialog() as AlertDialog).getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
-        shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(AppPrefs.shellAllowed(activity))
-        assertTrue(toggle.isChecked)
-        controller.pause().stop().destroy()
-    }
-
     @Test
     fun returningToHomeRestoresItsSelectedTabAndAppliesChangedFloatingPreference() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()

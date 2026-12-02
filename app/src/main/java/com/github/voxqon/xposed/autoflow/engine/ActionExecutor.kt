@@ -50,8 +50,6 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
         const val SHELL_TIMEOUT_MS = 10_000L
         const val MAX_SHELL_OUTPUT_BYTES = 64 * 1024
         const val TETHERING_WIFI = 0
-        const val WIFI_AP_STATE_DISABLED = 11
-        const val WIFI_AP_STATE_ENABLED = 13
         val delayedActions by lazy {
             Handler(HandlerThread("atlt-actions").apply { start() }.looper)
         }
@@ -590,25 +588,17 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
         return applied
     }
 
-    private fun stateHotspotOn(ctx: Context?): Boolean? = runCatching {
-        val manager = ctx?.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
-            ?: return@runCatching null
-        val state = Reflect.findMethodByName(manager.javaClass, "getWifiApState", 0)
-            ?.invoke(manager) as? Int ?: return@runCatching null
-        when (state) {
-            WIFI_AP_STATE_ENABLED -> true
-            WIFI_AP_STATE_DISABLED -> false
-            else -> null
-        }
-    }.getOrNull()
+    private fun stateHotspotOn(ctx: Context?): Boolean? = HotspotActions.state(ctx)?.enabled
 
-    /** Prefer the modular tethering service, retaining ConnectivityService for older Android. */
     private fun setHotspot(ctx: Context?, on: Boolean?): Boolean {
         check(ctx != null) { "系统上下文不可用，无法控制热点" }
         check(on != null) { "热点状态或开关参数不可用" }
-        if (stateHotspotOn(ctx) == on) return true
-        ConnectionActions.cancelWifi()
-        HotspotActions.set(ctx, on)?.let { return it }
+        return HotspotActions.set(ctx, on) {
+            setLegacyHotspot(ctx, on)
+        }
+    }
+
+    private fun setLegacyHotspot(ctx: Context, on: Boolean): Boolean {
         val manager = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: error("系统没有 TetheringManager 或 ConnectivityManager")
         val service = Reflect.getField(manager, "mService") ?: error("系统网络服务不可用")
@@ -653,7 +643,7 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
             method.isAccessible = true
             method.invoke(service, *args)
             check(completed.await(15, TimeUnit.SECONDS)) { "热点开启超时，系统未返回结果" }
-            check(result.get() == 0) { "系统拒绝开启热点，Tethering 错误码 ${result.get()}" }
+            HotspotActions.checkStartResult(result.get())
             XLog.i("action: hotspot -> on (legacy accepted)")
             true
         } catch (t: Throwable) {

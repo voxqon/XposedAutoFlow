@@ -10,7 +10,6 @@ import android.view.ViewGroup
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.EditText
-import android.widget.ImageView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -28,7 +27,6 @@ import com.github.voxqon.xposed.autoflow.model.RuleMode
 import com.github.voxqon.xposed.autoflow.store.RuleConfigContract
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
-import com.google.android.material.switchmaterial.SwitchMaterial
 import java.util.UUID
 
 class MainActivity : AppCompatActivity() {
@@ -36,11 +34,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var adapter: RuleAdapter
     private lateinit var emptyLayout: View
     private lateinit var recyclerRules: RecyclerView
-    private lateinit var shellBtn: SwitchMaterial
-    private lateinit var textShellDesc: TextView
-    private lateinit var cardShellBanner: View
-    private lateinit var iconShellBanner: ImageView
-    private var updatingShell = false
     private lateinit var search: EditText
     private lateinit var clearSearchBtn: View
     private lateinit var filter: Spinner
@@ -51,7 +44,6 @@ class MainActivity : AppCompatActivity() {
     private val configurationObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) {
             refresh(AppPrefs.loadRules(this@MainActivity))
-            updateShellLabel()
             AutomationPauseUi.refresh(this@MainActivity)
             updateEngineStatusPill()
         }
@@ -67,10 +59,6 @@ class MainActivity : AppCompatActivity() {
         com.github.voxqon.xposed.autoflow.backup.AutomaticBackup.ensureScheduled(applicationContext)
 
         emptyLayout = findViewById(R.id.layoutEmpty)
-        shellBtn = findViewById(R.id.btnShellToggle)
-        textShellDesc = findViewById(R.id.textShellDesc)
-        cardShellBanner = findViewById(R.id.cardShellBanner)
-        iconShellBanner = findViewById(R.id.iconShellBanner)
         search = findViewById(R.id.editRuleSearch)
         clearSearchBtn = findViewById(R.id.btnClearSearch)
         filter = findViewById(R.id.spinnerRuleFilter)
@@ -125,13 +113,6 @@ class MainActivity : AppCompatActivity() {
         BottomNavHelper.apply(this, findViewById(R.id.bottomNav), ::applyContentBottomPadding)
         emptyLayout.setOnClickListener { if (AppPrefs.loadRules(this).isEmpty()) EditorActivity.start(this, null) }
 
-        shellBtn.setOnCheckedChangeListener { _, _ ->
-            if (!updatingShell) {
-                updateShellLabel()
-                toggleShell()
-            }
-        }
-        cardShellBanner.setOnClickListener { toggleShell() }
         contentResolver.registerContentObserver(RuleConfigContract.URI, false, configurationObserver)
         notificationPermission.requestIfNeeded()
     }
@@ -353,31 +334,6 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun toggleShell() {
-        val cur = AppPrefs.shellAllowed(this)
-        val next = !cur
-        MaterialAlertDialogBuilder(this)
-            .setTitle(getString(R.string.shell_toggle))
-            .setMessage(getString(R.string.shell_warning) + "\n\n当前状态：${if (cur) "已开启" else "已关闭"} → ${if (next) "开启" else "关闭"}")
-            .setPositiveButton(if (next) "确认开启" else "确认关闭") { _, _ ->
-                AppPrefs.setShellAllowed(this, next)
-                updateShellLabel()
-            }
-            .setNegativeButton("取消", null)
-            .showResponsive()
-    }
-
-    private fun updateShellLabel() {
-        val on = AppPrefs.shellAllowed(this)
-        updatingShell = true
-        shellBtn.isChecked = on
-        updatingShell = false
-        textShellDesc.setText(if (on) R.string.shell_enabled else R.string.shell_disabled)
-        textShellDesc.setTextColor(ContextCompat.getColor(this, if (on) R.color.accent_warning else R.color.text_muted))
-        cardShellBanner.setBackgroundResource(if (on) R.drawable.bg_pill_warning else R.drawable.bg_item_chip)
-        iconShellBanner.setColorFilter(ContextCompat.getColor(this, if (on) R.color.accent_warning else R.color.primary))
-    }
-
     private fun updateEngineStatusPill() {
         val fresh = DiagnosticsUi.isEngineFresh()
         findViewById<TextView>(R.id.btnEngineSnapshot).apply {
@@ -393,7 +349,6 @@ class MainActivity : AppCompatActivity() {
         applyContentBottomPadding()
         val list = AppPrefs.loadRules(this)
         refresh(list)
-        updateShellLabel()
         AutomationPauseUi.refresh(this)
         updateEngineStatusPill()
     }

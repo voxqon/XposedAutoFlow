@@ -1,5 +1,6 @@
 package com.github.voxqon.xposed.autoflow.engine
 
+import com.github.voxqon.xposed.autoflow.engine.HotspotActions.ApState
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -56,5 +57,47 @@ class HotspotActionsTest {
         }
         assertNull(HotspotActions.request(Any(), true))
         assertNull(HotspotActions.request(Any(), false))
+    }
+
+    @Test
+    fun waitsForPreviousShutdownBeforeStartingAndChecksFinalState() {
+        val states = ArrayDeque(listOf(ApState.DISABLING, ApState.DISABLING, ApState.DISABLED,
+            ApState.ENABLING, ApState.ENABLED))
+        assertTrue(HotspotActions.setAndConfirm(true, { states.removeFirst() }, pollMs = 1) {
+            assertEquals(ApState.ENABLING, states.first())
+            true
+        })
+        assertTrue(states.isEmpty())
+    }
+
+    @Test
+    fun retriesInternalStartErrorButNotOtherErrors() {
+        var attempts = 0
+        assertTrue(HotspotActions.setAndConfirm(true,
+            { if (attempts < 2) ApState.DISABLED else ApState.ENABLED }, retryDelayMs = 1) {
+            if (++attempts == 1) HotspotActions.checkStartResult(5)
+            true
+        })
+        assertEquals(2, attempts)
+
+        attempts = 0
+        assertThrows(IllegalStateException::class.java) {
+            HotspotActions.setAndConfirm(true, { ApState.DISABLED }, retryDelayMs = 1) {
+                attempts++
+                HotspotActions.checkStartResult(14)
+                true
+            }
+        }
+        assertEquals(1, attempts)
+    }
+
+    @Test
+    fun acceptedStopFailsIfHotspotNeverTurnsOff() {
+        val error = assertThrows(IllegalStateException::class.java) {
+            HotspotActions.setAndConfirm(false, { ApState.ENABLED }, timeoutMs = 5, pollMs = 1) {
+                true
+            }
+        }
+        assertTrue(error.message.orEmpty().contains("热点关闭超时"))
     }
 }

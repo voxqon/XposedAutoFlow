@@ -23,6 +23,7 @@
         android:background="@color/divider_color" />
 
     <androidx.core.widget.NestedScrollView
+        android:id="@+id/settingsScroll"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
@@ -46,66 +47,91 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:padding="16dp">
+                    android:orientation="vertical">
 
-                    <TextView
-                        style="@style/Widget.AutoTaskLite.SectionTitle"
-                        android:text="运行控制与模块环境" />
+                    <include
+                        android:id="@+id/headerAutomation"
+                        layout="@layout/item_settings_section_header" />
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnAutomationPause"
-                        style="@style/Widget.AutoTaskLite.Button.Outlined"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp" />
+                    <LinearLayout
+                        android:id="@+id/bodyAutomation"
+                        style="@style/Widget.AutoTaskLite.SettingsSectionBody">
 
-                    <TextView
-                        android:id="@+id/textEnvironmentSummary"
-                        style="@style/Widget.AutoTaskLite.SectionHint"
-                        android:layout_marginTop="10dp"
-                        android:text="引擎通信：状态未知 · LSPosed 作用域需在管理器中确认" />
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnAutomationPause"
+                            style="@style/Widget.AutoTaskLite.Button.Outlined"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp" />
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnEnvironment"
-                        style="@style/Widget.AutoTaskLite.Button.Outlined"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="模块环境检查"
-                        app:icon="@drawable/ic_shield"
-                        app:iconGravity="textStart" />
+                        <TextView
+                            android:id="@+id/textEnvironmentSummary"
+                            style="@style/Widget.AutoTaskLite.SectionHint"
+                            android:layout_marginTop="10dp"
+                            android:text="引擎通信：状态未知 · LSPosed 作用域需在管理器中确认" />
 
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:layout_marginVertical="14dp"
-                        android:background="@color/divider_color" />
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnEnvironment"
+                            style="@style/Widget.AutoTaskLite.Button.Outlined"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="模块环境检查"
+                            app:icon="@drawable/ic_shield"
+                            app:iconGravity="textStart" />
 
-                    <com.google.android.material.switchmaterial.SwitchMaterial
-                        android:id="@+id/switchNotifyExecution"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:minHeight="48dp"
-                        android:text="@string/notif_notify_execution"
-                        android:textColor="@color/text_title"
-                        android:textSize="15sp" />
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginVertical="14dp"
+                            android:background="@color/divider_color" />
 
-                    <TextView
-                        android:id="@+id/textNotificationStatus"
-                        style="@style/Widget.AutoTaskLite.SectionHint"
-                        android:text="@string/execution_notify_note" />
+                        <com.google.android.material.switchmaterial.SwitchMaterial
+                            android:id="@+id/switchNotifyExecution"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
+                            android:text="@string/notif_notify_execution"
+                            android:textColor="@color/text_title"
+                            android:textSize="15sp" />
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnNotificationSettings"
-                        style="@style/Widget.AutoTaskLite.Button.Outlined"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="@string/execution_notify_settings"
-                        android:visibility="gone"
-                        app:icon="@drawable/ic_settings_gear"
-                        app:iconGravity="textStart" />
+                        <TextView
+                            android:id="@+id/textNotificationStatus"
+                            style="@style/Widget.AutoTaskLite.SectionHint"
+                            android:text="@string/execution_notify_note" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnNotificationSettings"
+                            style="@style/Widget.AutoTaskLite.Button.Outlined"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="@string/execution_notify_settings"
+                            android:visibility="gone"
+                            app:icon="@drawable/ic_settings_gear"
+                            app:iconGravity="textStart" />
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginVertical="14dp"
+                            android:background="@color/divider_color" />
+
+                        <com.google.android.material.switchmaterial.SwitchMaterial
+                            android:id="@+id/btnShellToggle"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
+                            android:saveEnabled="false"
+                            android:text="@string/shell_high_privilege_actions"
+                            android:textColor="@color/text_title"
+                            android:textSize="15sp" />
+
+                        <TextView
+                            android:id="@+id/textShellDesc"
+                            style="@style/Widget.AutoTaskLite.SectionHint"
+                            android:text="@string/shell_disabled" />
+                    </LinearLayout>
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
@@ -114,61 +140,65 @@
                 style="@style/Widget.AutoTaskLite.Card"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp">
+                android:layout_marginTop="8dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:padding="16dp">
+                    android:orientation="vertical">
 
-                    <TextView
-                        style="@style/Widget.AutoTaskLite.SectionTitle"
-                        android:text="界面与显示" />
+                    <include
+                        android:id="@+id/headerAppearance"
+                        layout="@layout/item_settings_section_header" />
 
-                    <TextView
-                        style="@style/Widget.AutoTaskLite.FieldLabel"
-                        android:layout_marginTop="12dp"
-                        android:labelFor="@id/spinnerNightMode"
-                        android:text="深色模式" />
+                    <LinearLayout
+                        android:id="@+id/bodyAppearance"
+                        style="@style/Widget.AutoTaskLite.SettingsSectionBody">
 
-                    <Spinner
-                        android:id="@+id/spinnerNightMode"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:background="@drawable/bg_spinner"
-                        android:contentDescription="深色模式设置"
-                        android:minHeight="48dp"
-                        android:spinnerMode="dropdown" />
+                        <TextView
+                            style="@style/Widget.AutoTaskLite.FieldLabel"
+                            android:layout_marginTop="12dp"
+                            android:labelFor="@id/spinnerNightMode"
+                            android:text="深色模式" />
 
-                    <com.google.android.material.switchmaterial.SwitchMaterial
-                        android:id="@+id/switchFloatingBottomBar"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:minHeight="48dp"
-                        android:text="@string/floating_bottom_bar"
-                        android:textColor="@color/text_title"
-                        android:textSize="15sp" />
+                        <Spinner
+                            android:id="@+id/spinnerNightMode"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_spinner"
+                            android:contentDescription="深色模式设置"
+                            android:minHeight="48dp"
+                            android:spinnerMode="dropdown" />
 
-                    <TextView
-                        style="@style/Widget.AutoTaskLite.SectionHint"
-                        android:text="@string/floating_bottom_bar_note" />
+                        <com.google.android.material.switchmaterial.SwitchMaterial
+                            android:id="@+id/switchFloatingBottomBar"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:minHeight="48dp"
+                            android:text="@string/floating_bottom_bar"
+                            android:textColor="@color/text_title"
+                            android:textSize="15sp" />
 
-                    <com.google.android.material.switchmaterial.SwitchMaterial
-                        android:id="@+id/switchHideIcon"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:minHeight="48dp"
-                        android:text="@string/hide_launcher_icon"
-                        android:textColor="@color/text_title"
-                        android:textSize="15sp" />
+                        <TextView
+                            style="@style/Widget.AutoTaskLite.SectionHint"
+                            android:text="@string/floating_bottom_bar_note" />
 
-                    <TextView
-                        style="@style/Widget.AutoTaskLite.SectionHint"
-                        android:text="@string/hide_launcher_note" />
+                        <com.google.android.material.switchmaterial.SwitchMaterial
+                            android:id="@+id/switchHideIcon"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:minHeight="48dp"
+                            android:text="@string/hide_launcher_icon"
+                            android:textColor="@color/text_title"
+                            android:textSize="15sp" />
+
+                        <TextView
+                            style="@style/Widget.AutoTaskLite.SectionHint"
+                            android:text="@string/hide_launcher_note" />
+                    </LinearLayout>
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
@@ -177,71 +207,75 @@
                 style="@style/Widget.AutoTaskLite.Card"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp">
+                android:layout_marginTop="8dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:padding="16dp">
+                    android:orientation="vertical">
 
-                    <TextView
-                        style="@style/Widget.AutoTaskLite.SectionTitle"
-                        android:text="日志与节假日数据" />
+                    <include
+                        android:id="@+id/headerLogs"
+                        layout="@layout/item_settings_section_header" />
 
-                    <com.google.android.material.textfield.TextInputLayout
-                        android:id="@+id/inputLogLimit"
-                        style="@style/Widget.AutoTaskLite.TextInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:hint="@string/log_limit"
-                        app:helperText="@string/log_limit_hint">
+                    <LinearLayout
+                        android:id="@+id/bodyLogs"
+                        style="@style/Widget.AutoTaskLite.SettingsSectionBody">
 
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/editLogLimit"
+                        <com.google.android.material.textfield.TextInputLayout
+                            android:id="@+id/inputLogLimit"
+                            style="@style/Widget.AutoTaskLite.TextInput"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:inputType="number"
-                            android:maxLength="6"
-                            android:singleLine="true" />
-                    </com.google.android.material.textfield.TextInputLayout>
+                            android:layout_marginTop="12dp"
+                            android:hint="@string/log_limit"
+                            app:helperText="@string/log_limit_hint">
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnSaveLogLimit"
-                        style="@style/Widget.AutoTaskLite.Button.Outlined"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="保存日志数量"
-                        app:icon="@drawable/ic_save"
-                        app:iconGravity="textStart" />
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/editLogLimit"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:inputType="number"
+                                android:maxLength="6"
+                                android:singleLine="true" />
+                        </com.google.android.material.textfield.TextInputLayout>
 
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:layout_marginVertical="14dp"
-                        android:background="@color/divider_color" />
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnSaveLogLimit"
+                            style="@style/Widget.AutoTaskLite.Button.Outlined"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="保存日志数量"
+                            app:icon="@drawable/ic_save"
+                            app:iconGravity="textStart" />
 
-                    <TextView
-                        style="@style/Widget.AutoTaskLite.FieldLabel"
-                        android:text="中国节假日日历（holiday-cn）" />
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginVertical="14dp"
+                            android:background="@color/divider_color" />
 
-                    <TextView
-                        android:id="@+id/textHolidayStatus"
-                        style="@style/Widget.AutoTaskLite.SectionHint"
-                        android:layout_marginTop="6dp"
-                        android:text="正在读取节假日数据…" />
+                        <TextView
+                            style="@style/Widget.AutoTaskLite.FieldLabel"
+                            android:text="中国节假日日历（holiday-cn）" />
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnHolidayUpdate"
-                        style="@style/Widget.AutoTaskLite.Button.Outlined"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="立即检查节假日数据"
-                        app:icon="@drawable/ic_refresh"
-                        app:iconGravity="textStart" />
+                        <TextView
+                            android:id="@+id/textHolidayStatus"
+                            style="@style/Widget.AutoTaskLite.SectionHint"
+                            android:layout_marginTop="6dp"
+                            android:text="正在读取节假日数据…" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnHolidayUpdate"
+                            style="@style/Widget.AutoTaskLite.Button.Outlined"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="立即检查节假日数据"
+                            app:icon="@drawable/ic_refresh"
+                            app:iconGravity="textStart" />
+                    </LinearLayout>
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
@@ -250,49 +284,60 @@
                 style="@style/Widget.AutoTaskLite.Card"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp">
+                android:layout_marginTop="8dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:padding="16dp">
+                    android:orientation="vertical">
 
-                    <TextView
-                        style="@style/Widget.AutoTaskLite.SectionTitle"
-                        android:text="本地备份与恢复" />
+                    <include
+                        android:id="@+id/headerLocalBackup"
+                        layout="@layout/item_settings_section_header" />
 
-                    <TextView
-                        style="@style/Widget.AutoTaskLite.SectionHint"
-                        android:text="备份包含规则、分组与日志保存数量；不包含执行日志、WebDAV 凭据或 Shell 授权。导入支持预览以及「合并 / 替换」。" />
+                    <LinearLayout
+                        android:id="@+id/bodyLocalBackup"
+                        style="@style/Widget.AutoTaskLite.SettingsSectionBody">
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnImportBackup"
-                        style="@style/Widget.AutoTaskLite.Button.Outlined"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:text="从本地文件导入"
-                        app:icon="@drawable/ic_download"
-                        app:iconGravity="textStart" />
+                        <TextView
+                            style="@style/Widget.AutoTaskLite.SectionHint"
+                            android:text="备份包含规则、分组与日志保存数量；不包含执行日志、WebDAV 凭据或 Shell 授权。导入支持预览以及「合并 / 替换」。" />
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnExportBackup"
-                        style="@style/Widget.AutoTaskLite.Button.Outlined"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="导出到本地文件"
-                        app:icon="@drawable/ic_upload"
-                        app:iconGravity="textStart" />
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnImportBackup"
+                            style="@style/Widget.AutoTaskLite.Button.Outlined"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:text="从本地文件导入"
+                            app:icon="@drawable/ic_download"
+                            app:iconGravity="textStart" />
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnPreviousBackup"
-                        style="@style/Widget.AutoTaskLite.Button.Text"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:text="查看替换前备份" />
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnExportBackup"
+                            style="@style/Widget.AutoTaskLite.Button.Outlined"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="导出到本地文件"
+                            app:icon="@drawable/ic_upload"
+                            app:iconGravity="textStart" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnPreviousBackup"
+                            style="@style/Widget.AutoTaskLite.Button.Text"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="查看替换前备份" />
+
+                        <TextView
+                            android:id="@+id/textLocalBackupStatus"
+                            style="@style/Widget.AutoTaskLite.SectionHint"
+                            android:accessibilityLiveRegion="polite"
+                            android:textIsSelectable="true"
+                            android:visibility="gone" />
+                    </LinearLayout>
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
@@ -301,162 +346,167 @@
                 style="@style/Widget.AutoTaskLite.Card"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp">
+                android:layout_marginTop="8dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:padding="16dp">
+                    android:orientation="vertical">
 
-                    <TextView
-                        style="@style/Widget.AutoTaskLite.SectionTitle"
-                        android:text="@string/webdav_title" />
+                    <include
+                        android:id="@+id/headerWebDav"
+                        layout="@layout/item_settings_section_header" />
 
-                    <TextView
-                        style="@style/Widget.AutoTaskLite.SectionHint"
-                        android:text="@string/webdav_scope" />
+                    <LinearLayout
+                        android:id="@+id/bodyWebDav"
+                        style="@style/Widget.AutoTaskLite.SettingsSectionBody">
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnUseJianguoyun"
-                        style="@style/Widget.AutoTaskLite.Button.Outlined"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:text="@string/webdav_use_jianguoyun"
-                        app:icon="@drawable/ic_layers"
-                        app:iconGravity="textStart" />
+                        <TextView
+                            style="@style/Widget.AutoTaskLite.SectionHint"
+                            android:text="@string/webdav_scope" />
 
-                    <com.google.android.material.textfield.TextInputLayout
-                        android:id="@+id/inputWebDavUrl"
-                        style="@style/Widget.AutoTaskLite.TextInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="14dp"
-                        android:hint="@string/webdav_url">
-
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/editWebDavUrl"
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnUseJianguoyun"
+                            style="@style/Widget.AutoTaskLite.Button.Outlined"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:gravity="top|start"
-                            android:inputType="textUri|textMultiLine"
-                            android:maxLines="3"
-                            android:scrollHorizontally="false" />
-                    </com.google.android.material.textfield.TextInputLayout>
+                            android:layout_marginTop="10dp"
+                            android:text="@string/webdav_use_jianguoyun"
+                            app:icon="@drawable/ic_layers"
+                            app:iconGravity="textStart" />
 
-                    <com.google.android.material.textfield.TextInputLayout
-                        android:id="@+id/inputWebDavUsername"
-                        style="@style/Widget.AutoTaskLite.TextInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:hint="@string/webdav_username">
-
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/editWebDavUsername"
+                        <com.google.android.material.textfield.TextInputLayout
+                            android:id="@+id/inputWebDavUrl"
+                            style="@style/Widget.AutoTaskLite.TextInput"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:inputType="textNoSuggestions"
-                            android:singleLine="true" />
-                    </com.google.android.material.textfield.TextInputLayout>
+                            android:layout_marginTop="14dp"
+                            android:hint="@string/webdav_url">
 
-                    <com.google.android.material.textfield.TextInputLayout
-                        android:id="@+id/inputWebDavPassword"
-                        style="@style/Widget.AutoTaskLite.TextInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:hint="@string/webdav_password"
-                        app:endIconMode="password_toggle">
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/editWebDavUrl"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="top|start"
+                                android:inputType="textUri|textMultiLine"
+                                android:maxLines="3"
+                                android:scrollHorizontally="false" />
+                        </com.google.android.material.textfield.TextInputLayout>
 
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/editWebDavPassword"
+                        <com.google.android.material.textfield.TextInputLayout
+                            android:id="@+id/inputWebDavUsername"
+                            style="@style/Widget.AutoTaskLite.TextInput"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:importantForAutofill="no"
-                            android:inputType="textPassword"
-                            android:saveEnabled="false"
-                            android:singleLine="true" />
-                    </com.google.android.material.textfield.TextInputLayout>
+                            android:layout_marginTop="12dp"
+                            android:hint="@string/webdav_username">
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnSaveWebDav"
-                        style="@style/Widget.AutoTaskLite.Button.Outlined"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:text="@string/webdav_save"
-                        app:icon="@drawable/ic_save"
-                        app:iconGravity="textStart" />
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/editWebDavUsername"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:inputType="textNoSuggestions"
+                                android:singleLine="true" />
+                        </com.google.android.material.textfield.TextInputLayout>
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnTestWebDav"
-                        style="@style/Widget.AutoTaskLite.Button.Outlined"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="@string/webdav_test"
-                        app:icon="@drawable/ic_refresh"
-                        app:iconGravity="textStart" />
+                        <com.google.android.material.textfield.TextInputLayout
+                            android:id="@+id/inputWebDavPassword"
+                            style="@style/Widget.AutoTaskLite.TextInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:hint="@string/webdav_password"
+                            app:endIconMode="password_toggle">
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnBackupWebDav"
-                        style="@style/Widget.AutoTaskLite.Button.Primary"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="@string/webdav_backup"
-                        app:icon="@drawable/ic_upload"
-                        app:iconGravity="textStart" />
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/editWebDavPassword"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:importantForAutofill="no"
+                                android:inputType="textPassword"
+                                android:saveEnabled="false"
+                                android:singleLine="true" />
+                        </com.google.android.material.textfield.TextInputLayout>
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnRestoreWebDav"
-                        style="@style/Widget.AutoTaskLite.Button.Outlined"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="@string/webdav_restore"
-                        app:icon="@drawable/ic_download"
-                        app:iconGravity="textStart" />
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnSaveWebDav"
+                            style="@style/Widget.AutoTaskLite.Button.Outlined"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:text="@string/webdav_save"
+                            app:icon="@drawable/ic_save"
+                            app:iconGravity="textStart" />
 
-                    <ProgressBar
-                        android:id="@+id/progressWebDav"
-                        style="?android:attr/progressBarStyleHorizontal"
-                        android:layout_width="match_parent"
-                        android:layout_height="4dp"
-                        android:layout_marginTop="8dp"
-                        android:indeterminate="true"
-                        android:visibility="gone" />
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnTestWebDav"
+                            style="@style/Widget.AutoTaskLite.Button.Outlined"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="@string/webdav_test"
+                            app:icon="@drawable/ic_refresh"
+                            app:iconGravity="textStart" />
 
-                    <TextView
-                        android:id="@+id/textWebDavStatus"
-                        style="@style/Widget.AutoTaskLite.SectionHint"
-                        android:layout_marginTop="8dp"
-                        android:accessibilityLiveRegion="polite"
-                        android:textIsSelectable="true" />
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnBackupWebDav"
+                            style="@style/Widget.AutoTaskLite.Button.Primary"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="@string/webdav_backup"
+                            app:icon="@drawable/ic_upload"
+                            app:iconGravity="textStart" />
 
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:layout_marginVertical="12dp"
-                        android:background="@color/divider_color" />
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnRestoreWebDav"
+                            style="@style/Widget.AutoTaskLite.Button.Outlined"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="@string/webdav_restore"
+                            app:icon="@drawable/ic_download"
+                            app:iconGravity="textStart" />
 
-                    <com.google.android.material.switchmaterial.SwitchMaterial
-                        android:id="@+id/switchAutomaticBackup"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:minHeight="48dp"
-                        android:text="每天自动备份（使用已保存的 WebDAV 配置）" />
+                        <ProgressBar
+                            android:id="@+id/progressWebDav"
+                            style="?android:attr/progressBarStyleHorizontal"
+                            android:layout_width="match_parent"
+                            android:layout_height="4dp"
+                            android:layout_marginTop="8dp"
+                            android:indeterminate="true"
+                            android:visibility="gone" />
 
-                    <TextView
-                        android:id="@+id/textAutomaticBackup"
-                        style="@style/Widget.AutoTaskLite.SectionHint"
-                        android:accessibilityLiveRegion="polite" />
+                        <TextView
+                            android:id="@+id/textWebDavStatus"
+                            style="@style/Widget.AutoTaskLite.SectionHint"
+                            android:layout_marginTop="8dp"
+                            android:accessibilityLiveRegion="polite"
+                            android:textIsSelectable="true"
+                            android:visibility="gone" />
 
-                    <TextView
-                        style="@style/Widget.AutoTaskLite.SectionHint"
-                        android:text="@string/webdav_file" />
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginVertical="12dp"
+                            android:background="@color/divider_color" />
+
+                        <com.google.android.material.switchmaterial.SwitchMaterial
+                            android:id="@+id/switchAutomaticBackup"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
+                            android:text="每天自动备份（使用已保存的 WebDAV 配置）" />
+
+                        <TextView
+                            android:id="@+id/textAutomaticBackup"
+                            style="@style/Widget.AutoTaskLite.SectionHint"
+                            android:accessibilityLiveRegion="polite" />
+
+                        <TextView
+                            style="@style/Widget.AutoTaskLite.SectionHint"
+                            android:text="@string/webdav_file" />
+                    </LinearLayout>
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
         </LinearLayout>

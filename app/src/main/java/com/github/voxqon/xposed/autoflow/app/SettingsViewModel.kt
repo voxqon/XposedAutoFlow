@@ -18,6 +18,7 @@ data class BackupUiState(
     val message: String = "",
     val failed: Boolean = false,
     val pendingRestore: BackupData? = null,
+    val isLocal: Boolean = false,
 )
 
 class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
@@ -62,7 +63,9 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun cancelRestore() { state.value = BackupUiState(message = "已取消恢复") }
+    fun cancelRestore() {
+        state.value = BackupUiState(message = "已取消恢复", isLocal = state.value?.isLocal == true)
+    }
 
     private fun snapshot() = AutomaticBackup.snapshot(app)
 
@@ -89,12 +92,16 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun local(label: String, allowPending: Boolean = false, operation: () -> BackupUiState) {
-        if (state.value?.busy == true || (!allowPending && state.value?.pendingRestore != null)) return
-        state.value = BackupUiState(busy = true, message = "正在$label…")
+        val current = state.value
+        if (current?.busy == true || (!allowPending && current?.pendingRestore != null)) return
+        // Restore results belong in the section that supplied the backup.
+        val isLocal = current?.pendingRestore == null || current.isLocal
+        state.value = BackupUiState(busy = true, message = "正在$label…", isLocal = isLocal)
         worker.execute {
-            state.postValue(runCatching(operation).getOrElse {
+            val result = runCatching(operation).getOrElse {
                 BackupUiState(message = "$label 失败：${it.message ?: it.javaClass.simpleName}", failed = true)
-            })
+            }
+            state.postValue(result.copy(isLocal = isLocal))
         }
     }
 
