@@ -68,8 +68,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
       - name: Test and build release APK
+        env:
+          MAVEN_CENTRAL_MIRROR: https://maven-central.storage-download.googleapis.com/maven2/
         run: |
           : "${ANDROID_HOME:?Android SDK is not configured}"
           build_tools="$ANDROID_HOME/build-tools/34.0.0"
@@ -77,8 +80,26 @@ jobs:
             echo '::error::Android SDK Platform 34 and Build Tools 34.0.0 are required.'
             exit 1
           fi
+          # Maven Central can rate-limit hosted runners. Apply the mirror to
+          # plugin and app dependencies even when rebuilding an existing tag.
+          init_script="$RUNNER_TEMP/maven-central-mirror.gradle"
+          cat > "$init_script" <<'GRADLE'
+          gradle.beforeSettings { settings ->
+              def mirror = new URI(System.getenv('MAVEN_CENTRAL_MIRROR'))
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repositories ->
+                  repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).all { repository ->
+                      if (repository.url?.host == 'repo.maven.apache.org') {
+                          repository.url = mirror
+                      }
+                  }
+              }
+          }
+          GRADLE
+          # Robolectric resolves Android runtime artifacts outside Gradle.
+          JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Drobolectric.dependency.repo.url=$MAVEN_CENTRAL_MIRROR" \
           AUTOFLOW_VERSION_NAME="${RELEASE_TAG#v}" \
-            bash gradlew --no-daemon :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
+            bash gradlew --no-daemon --init-script "$init_script" \
+              :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
           badging=$("$build_tools/aapt2" dump badging "$apk")
           version=$(sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p" <<< "$badging")
