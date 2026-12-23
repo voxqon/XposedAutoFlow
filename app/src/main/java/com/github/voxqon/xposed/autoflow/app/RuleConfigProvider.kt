@@ -39,18 +39,36 @@ class RuleConfigProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         enforceCaller()
-        if (method == RuleConfigContract.MANUAL_RUN) {
+        if (method == RuleConfigContract.START_APP_ACTION || method == RuleConfigContract.CANCEL_APP_ACTION) {
+            if (Binder.getCallingUid() != Process.SYSTEM_UID) throw SecurityException("Only the engine can dispatch App work")
+            val id = requireNotNull(arg).also { require(com.github.voxqon.xposed.autoflow.model.SignalKey.ruleId.matches(it)) }
+            if (method == RuleConfigContract.START_APP_ACTION) {
+                AppActionDispatch.start(requireNotNull(context), id, requireNotNull(extras))
+            } else AppActionDispatch.cancel(id)
+            return Bundle.EMPTY
+        }
+        if (method in setOf(RuleConfigContract.MANUAL_RUN, RuleConfigContract.CANCEL_RUN,
+                RuleConfigContract.APP_SIGNAL, RuleConfigContract.RUN_TASK)) {
             if (Binder.getCallingUid() != Process.myUid()) throw SecurityException("Only the module can request a manual run")
-            val id = requireNotNull(arg).also { require(Regex("[A-Za-z0-9_-]{1,128}").matches(it)) }
-            require(extras == null || extras.isEmpty)
+            val signal = method == RuleConfigContract.APP_SIGNAL
+            val id = arg?.also { require(com.github.voxqon.xposed.autoflow.model.SignalKey.ruleId.matches(it)) }
+            val event = if (signal) requireNotNull(extras?.getString("event")).also { require(it.length <= 4_096) }
+                else null.also { require(id != null && (extras == null || extras.isEmpty)) }
             val ctx = requireNotNull(context)
-            val message = if (AppPrefs.automationPaused(ctx)) "自动化已暂停"
+            val message = if (method in setOf(RuleConfigContract.MANUAL_RUN, RuleConfigContract.RUN_TASK) &&
+                AppPrefs.automationPaused(ctx)) "自动化已暂停"
             else runCatching {
                 val engine = checkNotNull(runBridge) { "规则引擎尚未连接，请稍后重试" }
                 val token = Binder.clearCallingIdentity()
                 try {
                     engine.send(android.os.Message.obtain().apply {
-                        data = Bundle().apply { putString("id", id) }
+                        what = when (method) {
+                            RuleConfigContract.CANCEL_RUN -> RuleConfigContract.MSG_CANCEL
+                            RuleConfigContract.APP_SIGNAL -> RuleConfigContract.MSG_SIGNAL
+                            RuleConfigContract.RUN_TASK -> RuleConfigContract.MSG_TASK
+                            else -> 0
+                        }
+                        data = Bundle().apply { putString("id", id); putString("event", event) }
                     })
                 } finally { Binder.restoreCallingIdentity(token) }
                 "已提交，结果见执行日志"

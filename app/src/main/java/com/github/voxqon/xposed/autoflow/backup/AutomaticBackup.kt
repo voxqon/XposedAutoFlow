@@ -45,7 +45,7 @@ internal object AutomaticBackup {
 
     fun snapshot(context: Context): BackupData {
         val (rules, groups) = AppPrefs.ruleSet(context)
-        return BackupData(rules, ExecutionLogStore.get(context).limit(), groups)
+        return BackupData(rules, ExecutionLogStore.get(context).limit(), groups, AppPrefs.loadTasks(context))
     }
 
     fun upload(client: WebDavClient, data: BackupData) {

@@ -7,6 +7,7 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
+import androidx.recyclerview.widget.AsyncDifferConfig
 import androidx.recyclerview.widget.RecyclerView
 import com.github.voxqon.xposed.autoflow.R
 import com.github.voxqon.xposed.autoflow.model.ConditionType
@@ -20,10 +21,10 @@ class RuleAdapter(
     private val onToggle: (Rule, Boolean) -> Unit,
     private val onClick: (Rule) -> Unit,
     private val onLongClick: (Rule) -> Unit,
-) : ListAdapter<Rule, RuleAdapter.VH>(object : DiffUtil.ItemCallback<Rule>() {
+) : ListAdapter<Rule, RuleAdapter.VH>(AsyncDifferConfig.Builder(object : DiffUtil.ItemCallback<Rule>() {
     override fun areItemsTheSame(oldItem: Rule, newItem: Rule): Boolean = oldItem.id == newItem.id
     override fun areContentsTheSame(oldItem: Rule, newItem: Rule): Boolean = oldItem == newItem
-}) {
+}).setBackgroundThreadExecutor { it.run() }.build()) {
 
     class VH(v: View) : RecyclerView.ViewHolder(v) {
         val name: TextView = v.findViewById(R.id.textName)
@@ -31,11 +32,6 @@ class RuleAdapter(
         val textRuleGroup: TextView? = v.findViewById(R.id.textRuleGroup)
         val textRuleSnapshot: TextView? = v.findViewById(R.id.textRuleSnapshot)
         val textConditionContent: TextView? = v.findViewById(R.id.textConditionContent)
-        val textActionContent: TextView? = v.findViewById(R.id.textActionContent)
-        val textNextExecution: TextView? = v.findViewById(R.id.textNextExecution)
-        val tagExitLabel: TextView? = v.findViewById(R.id.tagExitLabel)
-        val textExitContent: TextView? = v.findViewById(R.id.textExitContent)
-        val layoutExitRow: View? = v.findViewById(R.id.layoutExitRow)
         val sw: SwitchMaterial = v.findViewById(R.id.switchEnabled)
         val menu: View = v.findViewById(R.id.btnRuleMenu)
     }
@@ -70,74 +66,36 @@ class RuleAdapter(
             }
         }
 
+        val conditions = r.triggerDescription().ifBlank { "无触发条件" }
+        val steps = r.actions.take(2).joinToString("、") { it.description() }.ifBlank { "无动作" }
+        h.textConditionContent?.text = "当 $conditions → 执行 $steps" +
+            if (r.actions.size > 2) " 等 ${r.actions.size} 项" else ""
         val phase = DiagnosticsUi.rulePhaseLabel(r)
         h.textRuleSnapshot?.apply {
-            if (!r.enabled) {
-                visibility = View.VISIBLE
-                text = "已停用"
-                setBackgroundResource(R.drawable.bg_pill_neutral)
-                setTextColor(ContextCompat.getColor(ctx, R.color.text_hint))
-            } else if (phase != null) {
-                visibility = View.VISIBLE
-                text = phase
-                val bg = if (phase == "冷却中" || phase == "等待退出") R.drawable.bg_pill_warning else R.drawable.bg_pill_success
-                val fg = if (phase == "冷却中" || phase == "等待退出") R.color.accent_warning else R.color.accent_success
-                setBackgroundResource(bg)
-                setTextColor(ContextCompat.getColor(ctx, fg))
-            } else {
-                visibility = View.GONE
-            }
-        }
-
-        val conditionText = r.triggerDescription()
-        val actionText = r.actions.joinToString("、") { it.description() }
-        val exitText = r.exitConditions.joinToString(" 或 ") { it.description() }
-
-        h.textConditionContent?.text = conditionText.ifBlank { "（无条件）" }
-        h.textActionContent?.text = actionText.ifBlank { "（无动作）" }
-        h.textNextExecution?.text = if (r.enabled) {
-            val timerMinutes = r.conditions.filter { it.type == ConditionType.TIMER }
+            val timerMinutes = r.conditions.flatMap { it.leaves() }.filter { it.type == ConditionType.TIMER }
                 .mapNotNull { it.param?.let(TimeRangeSpec::parseMinute) }
-            TriggerSchedule.nextAllowedText(
-                r.scheduleMode,
-                r.allowedDaysMask,
-                System.currentTimeMillis(),
-                timerMinutes = timerMinutes,
-            )
-        } else {
-            "下次可执行：规则已停用"
-        }
-
-        if (r.mode == RuleMode.STATEFUL) {
-            h.layoutExitRow?.visibility = View.VISIBLE
-            if (exitText.isNotBlank()) {
-                h.tagExitLabel?.apply {
-                    text = "退出"
-                    setBackgroundResource(R.drawable.bg_tag_exit)
-                    setTextColor(ContextCompat.getColor(ctx, R.color.tag_exit_condition_text))
-                }
-                val restoreHint = if (r.restoreActions.isNotEmpty()) {
-                    "（${r.restoreActions.size} 项恢复动作 + 自动写回原值）"
-                } else ""
-                h.textExitContent?.text = exitText + restoreHint
-            } else {
-                h.tagExitLabel?.apply {
-                    text = "保持"
-                    setBackgroundResource(R.drawable.bg_tag_restore)
-                    setTextColor(ContextCompat.getColor(ctx, R.color.tag_restore_action_text))
-                }
-                h.textExitContent?.text = "无自动退出条件（停用或修改时尝试恢复原值）"
+            text = when {
+                r.configIssue != null -> r.configIssue
+                !r.enabled -> "已停用 · 判断轨迹"
+                phase != null && phase != "等待触发" -> phase
+                timerMinutes.isNotEmpty() -> TriggerSchedule.nextAllowedText(r.scheduleMode, r.allowedDaysMask,
+                    System.currentTimeMillis(), timerMinutes = timerMinutes)
+                else -> "查看判断轨迹"
             }
-        } else if (exitText.isNotBlank()) {
-            h.layoutExitRow?.visibility = View.VISIBLE
-            h.tagExitLabel?.apply {
-                text = "退出"
-                setBackgroundResource(R.drawable.bg_tag_exit)
-                setTextColor(ContextCompat.getColor(ctx, R.color.tag_exit_condition_text))
-            }
-            h.textExitContent?.text = exitText
-        } else {
-            h.layoutExitRow?.visibility = View.GONE
+            val warning = r.configIssue != null || phase == "冷却中" || phase?.startsWith("等待条件") == true
+            val active = phase in setOf("执行中", "已生效", "等待退出")
+            setBackgroundResource(when {
+                warning -> R.drawable.bg_pill_warning
+                active -> R.drawable.bg_pill_success
+                else -> R.drawable.bg_pill_neutral
+            })
+            setTextColor(ContextCompat.getColor(ctx, when {
+                warning -> R.color.accent_warning
+                active -> R.color.accent_success
+                else -> R.color.text_muted
+            }))
+            contentDescription = "$text，查看判断轨迹"
+            setOnClickListener { DiagnosticsUi.timeline(ctx, r) }
         }
 
         h.sw.setOnCheckedChangeListener(null)
@@ -146,6 +104,7 @@ class RuleAdapter(
             h.bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION }
                 ?.let { onToggle(getItem(it), checked) }
         }
+        h.sw.isEnabled = r.configIssue == null
         h.itemView.setOnClickListener {
             h.bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION }?.let { onClick(getItem(it)) }
         }

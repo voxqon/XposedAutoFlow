@@ -85,6 +85,10 @@ object EventTypes {
     const val CHARGER = "charger"    // value = on/off
     const val BATTERY = "battery"    // value = level
     const val NOTIF = "notif"        // pkg = 通知所属包
+    const val NOTIFICATION_MATCH = "notification_match"
+    const val MEDIA_STATE = "media_state"
+    const val HOTSPOT_CLIENTS = "hotspot_clients"
+    const val CONTINUITY = "continuity_deadline"
     const val KEYGUARD = "keyguard"  // value = shown/hidden
     const val TICK = "tick"          // 30s 调度心跳，驱动定时/持续时长条件
     const val CONFIGURATION = "configuration"
@@ -101,6 +105,7 @@ object EventTypes {
         APP_FG, APP_LEFT, APP_COLD, APP_KILLED, SCREEN_ON, SCREEN_OFF, WIFI, SSID,
         BT, BTDEV, LOCATION, ROTATION, DND, CHARGER, BATTERY, NOTIF, KEYGUARD, TICK, GEOFENCE,
         POWER_SAVE, NIGHT_MODE, HEADSET, AIRPLANE, HOTSPOT, WIFI_CONNECTION, BT_CONNECTION,
+        NOTIFICATION_MATCH, MEDIA_STATE,
     )
 
     fun isKnown(type: String): Boolean = type in knownTypes

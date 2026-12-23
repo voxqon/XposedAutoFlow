@@ -1,5 +1,10 @@
 package com.github.voxqon.xposed.autoflow.app
 
+import android.content.Intent
+import com.github.voxqon.xposed.autoflow.model.ActionType
+import com.github.voxqon.xposed.autoflow.model.ConditionType
+import com.github.voxqon.xposed.autoflow.model.leaves
+
 import android.content.SharedPreferences
 import android.database.ContentObserver
 import android.graphics.Rect
@@ -170,6 +175,10 @@ class SettingsActivity : AppCompatActivity() {
             updateNotificationStatus()
         }
         findViewById<View>(R.id.btnNotificationSettings).setOnClickListener { notificationPermission.openSettings() }
+        findViewById<View>(R.id.btnNotificationAccess).setOnClickListener {
+            runCatching { startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                .onFailure { Toast.makeText(this, "此系统没有通知访问设置入口", Toast.LENGTH_LONG).show() }
+        }
         findViewById<EditText>(R.id.editLogLimit).setText(ExecutionLogStore.get(this).limit().toString())
         findViewById<View>(R.id.btnSaveLogLimit).setOnClickListener { saveLogLimit() }
         val hide = findViewById<SwitchMaterial>(R.id.switchHideIcon)
@@ -212,7 +221,22 @@ class SettingsActivity : AppCompatActivity() {
             val backup = state.pendingRestore
             if (backup != null && restoreDialog == null) {
                 val preview = buildString {
-                    appendLine("备份摘要：${backup.rules.size} 条规则 · 日志保存上限 ${backup.logLimit} 条")
+                    appendLine("备份摘要：${backup.rules.size} 条规则 · ${backup.tasks.size} 个任务 · 日志上限 ${backup.logLimit} 条")
+                    val allSteps = (backup.rules.flatMap { it.actions + it.restoreActions } +
+                        backup.tasks.flatMap { it.actions }).flatMap { it.leaves() }
+                    val missing = allSteps.filter { it.type == ActionType.HTTP_REQUEST }.map { it.param }.distinct()
+                        .count { !WebhookCredentials(this@SettingsActivity).exists(it) }
+                    if (missing > 0) appendLine("有 $missing 份 HTTP 请求配置或凭据缺失，导入后请重新绑定。")
+                    val existing = AppPrefs.loadTasks(this@SettingsActivity).mapTo(hashSetOf()) { it.id }
+                    val conflicts = backup.tasks.count { it.id in existing }
+                    if (conflicts > 0) appendLine("有 $conflicts 个任务 ID 冲突；合并时会改写导入的任务 ID 和引用。")
+                    if (backup.rules.flatMap { it.conditions + it.exitConditions }.flatMap { it.leaves() }
+                            .any { it.type == ConditionType.NOTIFICATION || it.type == ConditionType.MEDIA_STATE } ||
+                        allSteps.any { it.type == ActionType.MEDIA_CONTROL }) {
+                        appendLine("含通知或媒体配置；请在本机核对通知访问授权。")
+                    }
+                    val riskyTasks = backup.tasks.filter { task -> task.actions.flatMap { it.leaves() }.any { it.type.highRisk } }
+                    if (riskyTasks.isNotEmpty()) appendLine("含高权限动作的任务：${riskyTasks.joinToString("、") { it.name }}")
                     val groups = (backup.groups + backup.rules.mapNotNull { it.group }).distinct()
                     if (groups.isNotEmpty()) appendLine("包含分组：${groups.joinToString("、")}")
                     appendLine()
@@ -381,6 +405,10 @@ class SettingsActivity : AppCompatActivity() {
             if (blocked) R.string.execution_notify_blocked else R.string.execution_notify_note,
         )
         findViewById<View>(R.id.btnNotificationSettings).visibility = if (blocked) View.VISIBLE else View.GONE
+        val access = androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
+        findViewById<TextView>(R.id.textNotificationAccess).text = if (access)
+            "读取其他应用通知：已授权 · 用于通知筛选和媒体会话"
+        else "读取其他应用通知：未授权 · 通知触发和媒体会话不可用，其他规则可正常使用"
     }
 
     private fun confirmShellChange(allowed: Boolean) {

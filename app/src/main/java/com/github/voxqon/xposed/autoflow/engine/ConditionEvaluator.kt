@@ -7,6 +7,7 @@ import com.github.voxqon.xposed.autoflow.model.GeofenceSpec
 import com.github.voxqon.xposed.autoflow.model.TriggerMode
 import com.github.voxqon.xposed.autoflow.model.TimeRangeSpec
 import com.github.voxqon.xposed.autoflow.model.ChinaHoliday
+import com.github.voxqon.xposed.autoflow.model.SignalKey
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Calendar
@@ -62,6 +63,10 @@ object ConditionEvaluator {
 
     /** 事件与条件类型的对应关系（fresh 判定依据）。 */
     private fun eventMatches(c: Condition, e: Event): Boolean = when (c.type) {
+        ConditionType.NOTIFICATION -> e.type == EventTypes.NOTIFICATION_MATCH &&
+            c.param?.let { SignalKey.filter(it) == e.value } == true
+        ConditionType.MEDIA_STATE -> e.type == EventTypes.MEDIA_STATE
+        ConditionType.HOTSPOT_CLIENTS -> e.type == EventTypes.HOTSPOT_CLIENTS || e.type == EventTypes.HOTSPOT
         ConditionType.GROUP -> c.children.any { eventMatches(it, e) }
         ConditionType.APP_NOT_FOREGROUND -> e.type == EventTypes.APP_FG && e.pkg != null && e.pkg != c.param
         ConditionType.APP_FOREGROUND -> e.type == EventTypes.APP_FG && e.pkg == c.param
@@ -133,7 +138,7 @@ object ConditionEvaluator {
         actual?.split('|')?.any { it.equals(expected, ignoreCase = true) } == true
 
     private fun isEventOnly(c: Condition): Boolean = when (c.type) {
-        ConditionType.APP_LEFT, ConditionType.APP_COLD_START, ConditionType.APP_KILLED -> true
+        ConditionType.APP_LEFT, ConditionType.APP_COLD_START, ConditionType.APP_KILLED, ConditionType.NOTIFICATION -> true
         ConditionType.GEOFENCE -> !GeofenceSpec.isStateMode(c.param2)
         ConditionType.WIFI_SSID, ConditionType.BT_DEVICE ->
             c.param2.isNullOrBlank() || c.param2.equals("any", ignoreCase = true)
@@ -159,6 +164,7 @@ object ConditionEvaluator {
         if (!eventMatches(c, e)) return false
         return when (c.type) {
             ConditionType.GROUP -> c.children.any { freshFor(it, e) }
+            ConditionType.NOTIFICATION, ConditionType.MEDIA_STATE, ConditionType.HOTSPOT_CLIENTS -> true
             ConditionType.APP_NOT_FOREGROUND,
             ConditionType.WIFI_CONNECTED, ConditionType.WIFI_DISCONNECTED,
             ConditionType.BT_CONNECTED, ConditionType.BT_DISCONNECTED -> true
@@ -190,6 +196,8 @@ object ConditionEvaluator {
     /** 条件在当前状态快照下是否成立；瞬时生命周期条件始终由当前 Event 判定。 */
     fun stateSatisfied(c: Condition, s: StateStore, now: Long, wallTimeMillis: Long = System.currentTimeMillis()): Boolean {
         return when (c.type) {
+            ConditionType.NOTIFICATION -> false
+            ConditionType.MEDIA_STATE, ConditionType.HOTSPOT_CLIENTS -> extendedState(c, s, now) == true
             ConditionType.GROUP -> c.children.any { stateSatisfied(it, s, now, wallTimeMillis) }
             ConditionType.APP_NOT_FOREGROUND -> c.param != null &&
                 s.foregroundPkg != null && s.foregroundPkg != c.param
@@ -282,6 +290,33 @@ object ConditionEvaluator {
                 range.matches(cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE), c.param2)
             }
         }
+    }
+
+    /** Unknown never satisfies a negative test for a new measured state. */
+    internal fun extendedState(c: Condition, s: StateStore, now: Long): Boolean? = when (c.type) {
+        ConditionType.MEDIA_STATE -> {
+            val desired = c.param2?.takeIf { it in setOf("playing", "paused", "stopped") }
+            if (desired == null || now - s.mediaObservedAt !in 0L..60_000L || s.mediaObservedAt < 0) null
+            else c.param?.let { s.mediaStates[it] }?.let { desired in it }
+                ?: if (c.param == null && s.mediaStates.isNotEmpty()) s.mediaStates.values.any { desired in it } else null
+        }
+        ConditionType.HOTSPOT_CLIENTS -> when (s.hotspotOn) {
+            false -> false
+            null -> null
+            true -> when (c.param2) {
+                "any" -> s.hotspotClientCount?.let { it > 0 }
+                "empty" -> s.hotspotClientCount?.let { it == 0 }
+                "at_least" -> c.param?.toIntOrNull()?.takeIf { it in 1..128 }
+                    ?.let { min -> s.hotspotClientCount?.let { it >= min } }
+                "connected", "disconnected" -> normalizeDeviceKey(c.param)?.let { id ->
+                    s.hotspotClients?.let { ids ->
+                        ids.any { it.equals(id, ignoreCase = true) } == (c.param2 == "connected")
+                    }
+                }
+                else -> null
+            }
+        }
+        else -> null
     }
 
     private fun threshold(p: String?): Int = p?.toIntOrNull()?.coerceIn(0, 100) ?: 50

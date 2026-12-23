@@ -8,6 +8,7 @@
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Lifecycle automation also targets apps without launcher activities. -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
@@ -57,6 +58,17 @@
 
         <activity android:name=".app.ExecutionLogsActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".app.TasksActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".app.TaskShortcutActivity" android:exported="false" />
+        <service android:name=".app.TaskTileService" android:exported="true"
+            android:icon="@drawable/ic_play" android:label="运行任务"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".app.AutomationNotificationListener" android:exported="true"
+            android:label="通知与媒体状态" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter><action android:name="android.service.notification.NotificationListenerService" /></intent-filter>
+        </service>
         <activity
             android:name=".app.SettingsActivity"
             android:exported="false"

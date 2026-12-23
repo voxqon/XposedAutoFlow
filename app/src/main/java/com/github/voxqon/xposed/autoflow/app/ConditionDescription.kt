@@ -9,7 +9,29 @@ import com.github.voxqon.xposed.autoflow.model.Rule
 import com.github.voxqon.xposed.autoflow.model.TriggerMode
 import java.util.Locale
 
-fun Condition.description(): String {
+fun Condition.description(): String = baseDescription() + if (sustainSeconds <= 0) "" else
+    " · 持续 ${when {
+        sustainSeconds % 3_600L == 0L -> "${sustainSeconds / 3_600} 小时"
+        sustainSeconds % 60L == 0L -> "${sustainSeconds / 60} 分钟"
+        else -> "$sustainSeconds 秒"
+    }}"
+
+private fun Condition.baseDescription(): String {
+    if (type == ConditionType.NOTIFICATION) return "通知符合筛选条件"
+    if (type == ConditionType.MEDIA_STATE) return "${param ?: "任意播放器"}：${when (param2) {
+        "playing" -> "播放中"
+        "paused" -> "已暂停"
+        "stopped" -> "已停止"
+        else -> "未选择播放状态"
+    }}"
+    if (type == ConditionType.HOTSPOT_CLIENTS) return when (param2) {
+        "any" -> "热点有设备连接"
+        "empty" -> "热点开启且没有设备连接"
+        "at_least" -> "热点至少有 ${param.orEmpty()} 台设备"
+        "connected" -> "指定热点设备已连接"
+        "disconnected" -> "指定热点设备已断开"
+        else -> "未配置热点设备条件"
+    }
     if (type == ConditionType.GROUP) {
         return "条件组（" + children.joinToString(" 或 ") { it.description() } + "）"
     }

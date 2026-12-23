@@ -9,7 +9,7 @@ import androidx.core.view.updateLayoutParams
 import com.github.voxqon.xposed.autoflow.R
 import com.google.android.material.bottomnavigation.BottomNavigationView
 
-/** Shared bottom navigation setup for the three primary activities. */
+/** Shared bottom navigation setup for the primary activities. */
 object BottomNavHelper {
 
     const val EXTRA_TAB = "nav_tab"
@@ -17,6 +17,7 @@ object BottomNavHelper {
     fun selectedTab(activity: android.app.Activity): Int =
         when (activity) {
             is MainActivity -> R.id.nav_home
+            is TasksActivity -> R.id.nav_tasks
             is ExecutionLogsActivity -> R.id.nav_logs
             is SettingsActivity -> R.id.nav_settings
             else -> activity.intent.getIntExtra(EXTRA_TAB, R.id.nav_home)
@@ -31,6 +32,7 @@ object BottomNavHelper {
 
     fun apply(activity: android.app.Activity, nav: BottomNavigationView, onInsetsChanged: () -> Unit = {}) {
         val floating = AppPrefs.floatingBottomBar(activity)
+        nav.labelVisibilityMode = com.google.android.material.navigation.NavigationBarView.LABEL_VISIBILITY_LABELED
         nav.menu.findItem(selectedTab(activity))?.isChecked = true
         val content = activity.findViewById<View>(android.R.id.content)
         fun updateVisibility(insets: WindowInsetsCompat?) {
@@ -69,6 +71,7 @@ object BottomNavHelper {
             if (item.itemId == selectedTab(activity)) return@setOnItemSelectedListener true
             val target = when (item.itemId) {
                 R.id.nav_home -> MainActivity::class.java
+                R.id.nav_tasks -> TasksActivity::class.java
                 R.id.nav_logs -> ExecutionLogsActivity::class.java
                 R.id.nav_settings -> SettingsActivity::class.java
                 else -> return@setOnItemSelectedListener false

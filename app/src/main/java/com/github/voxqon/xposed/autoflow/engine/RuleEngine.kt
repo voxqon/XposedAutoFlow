@@ -13,6 +13,10 @@ import com.github.voxqon.xposed.autoflow.model.RuleMode
 import com.github.voxqon.xposed.autoflow.model.MAX_RULE_COOLDOWN_SECONDS
 import com.github.voxqon.xposed.autoflow.model.TriggerSchedule
 import com.github.voxqon.xposed.autoflow.model.TimeRangeSpec
+import com.github.voxqon.xposed.autoflow.model.SignalKey
+import com.github.voxqon.xposed.autoflow.model.TaskLibrary
+import com.github.voxqon.xposed.autoflow.model.leaves
+import com.github.voxqon.xposed.autoflow.store.RuleConfigContract
 import com.github.voxqon.xposed.autoflow.store.RuleStore
 import com.github.voxqon.xposed.autoflow.util.XLog
 import org.json.JSONArray
@@ -43,10 +47,27 @@ class RuleEngine(
     private val handler = Handler(engineThread.looper)
     private val manualBridge = android.os.Messenger(Handler(engineThread.looper) { message ->
         if (RuleStore.isModuleCaller(message.sendingUid)) {
-            val id = message.data.getString("id")
-            if (id != null && Regex("[A-Za-z0-9_-]{1,128}").matches(id)) {
-                runCatching { runOnce(id) }.onFailure { XLog.e("manual run failed", it) }
-            }
+            runCatching {
+                val id = message.data.getString("id")?.takeIf(SignalKey.ruleId::matches)
+                when (message.what) {
+                    RuleConfigContract.MSG_TASK -> if (id != null) runTask(id)
+                    RuleConfigContract.MSG_CANCEL -> if (id != null) {
+                        pendingActionRuns.remove(id)
+                        executor.cancelPending(id)
+                    }
+                    RuleConfigContract.MSG_SIGNAL -> {
+                        val event = message.data.getString("event")?.let(Event::fromJson)
+                        when (event?.type) {
+                            EventTypes.NOTIFICATION_MATCH -> if (
+                                id != null && event.value?.let(SignalKey.matchKey::matches) == true &&
+                                event.value2?.toLongOrNull() != null
+                            ) onEvent(Event(event.type, pkg = id, value = event.value, value2 = event.value2))
+                            EventTypes.MEDIA_STATE -> onEvent(Event(event.type, value = event.value))
+                        }
+                    }
+                    else -> if (id != null) runOnce(id)
+                }
+            }.onFailure { XLog.e("module request failed", it) }
         }
         true
     })
@@ -64,6 +85,7 @@ class RuleEngine(
         val exitSatisfiedAtTrigger: BooleanArray,
         val exitObservedFalse: BooleanArray,
         val triggeredAtWall: Long,
+        val restoreSteps: List<Action>,
     )
 
     private class PendingActionRun(val rule: Rule)
@@ -76,6 +98,15 @@ class RuleEngine(
     private val pendingActionRuns = HashMap<String, PendingActionRun>()
     private val observedEvents = HashSet<String>()
     private val recentRelevant = HashMap<String, ArrayDeque<Pair<String, Long>>>()
+    private val decisionTrace = BoundedDecisionTrace(totalLimit = 400, dedupeWindowMs = 120_000L)
+    private data class SustainKey(val id: String, val version: Long, val exit: Boolean, val group: Int, val leaf: Int)
+    private data class SustainRun(val until: Long, var announced: Boolean = false)
+    private val sustained = HashMap<SustainKey, SustainRun>()
+    private var sustainDeadline: Long? = null
+    private val sustainWake = Runnable {
+        sustainDeadline = null
+        onEvent(Event(EventTypes.CONTINUITY))
+    }
     private var diagnosticsReporter: ((JSONObject) -> Unit)? = null
     private var lastReport = -1L
 
@@ -92,6 +123,9 @@ class RuleEngine(
     @Volatile private var geofenceObserver: ((List<Condition>, Boolean) -> Unit)? = null
     private var lastGeofenceConditions: List<Condition>? = null
     private var lastGeofenceLocationEnabled: Boolean? = null
+    private var hotspotMonitor: HotspotClientMonitor? = null
+    private var hotspotRequested = false
+    private var hotspotGeneration = 0
 
     /** 仅由 30s 心跳驱动的持续型条件类型。 */
     private val tickDriven = setOf(
@@ -158,7 +192,7 @@ class RuleEngine(
             !started -> "规则引擎尚未启动"
             RuleStore.automationPaused() -> "自动化已暂停"
             rule == null -> "无法读取已保存的规则"
-            !rule.enabled || rule.mode != RuleMode.ONE_SHOT -> "仅已启用的一次性规则可手动运行"
+            !rule.enabled || rule.mode != RuleMode.ONE_SHOT -> rule.configIssue ?: "仅已启用的一次性规则可手动运行"
             id in pendingActionRuns || executor.isPending(id) -> "规则仍在执行"
             cooldownRemaining(rule, now) > 0 -> "规则处于冷却期"
             lastTriggeredAt[id]?.let { now - it in 0 until 1_000L } == true -> "忽略重复点击"
@@ -170,7 +204,27 @@ class RuleEngine(
         }
         checkNotNull(rule)
         lastTriggeredAt[id] = now
-        executeActions(rule, "手动执行", "用户请求运行一次", rule.actions, capture = false)
+        executeActions(rule, "手动执行", "用户请求运行一次", rule.actions, capture = false, eventType = "manual")
+    }
+
+    private fun runTask(id: String) {
+        val runId = "task-$id"
+        val task = RuleStore.loadFresh()?.let { RuleStore.tasks().firstOrNull { task -> task.id == id } }
+        val now = SystemClock.elapsedRealtime()
+        val reason = when {
+            !started -> "规则引擎尚未启动"
+            RuleStore.automationPaused() -> "自动化已暂停"
+            task == null -> "任务不存在，或无法读取已保存的任务"
+            runId in pendingActionRuns || executor.isPending(runId) -> "任务仍在执行"
+            lastTriggeredAt[runId]?.let { now - it in 0 until 1_000L } == true -> "忽略重复点击"
+            else -> null
+        }
+        if (reason != null) return executor.executeSkipped(runId, task?.name ?: "任务", "任务运行", reason)
+        checkNotNull(task)
+        val rule = Rule(runId, task.name, true, emptyList(), task.actions, emptyList(), emptyList(),
+            task.updatedAt, task.updatedAt, mode = RuleMode.ONE_SHOT)
+        lastTriggeredAt[runId] = now
+        executeActions(rule, "任务运行", "用户请求运行任务", task.actions, capture = false, taskId = id, eventType = "task")
     }
 
     internal fun setDiagnosticsReporter(reporter: (JSONObject) -> Unit) {
@@ -195,6 +249,7 @@ class RuleEngine(
 
     /** 引擎入口：先更新状态快照，再评估规则。 */
     private fun onEvent(e: Event) {
+        if (e.type == EventTypes.TICK) executor.retrySettingRecovery()
         if (e.type == EventTypes.SCREEN_ON && state.screenOn && state.screenOnSince >= 0) {
             evaluateRules(Event(EventTypes.TICK))
             return
@@ -288,7 +343,13 @@ class RuleEngine(
             EventTypes.NIGHT_MODE -> state.nightModeOn = e.value == "on"
             EventTypes.HEADSET -> state.headsetConnected = e.value == "on"
             EventTypes.AIRPLANE -> state.airplaneModeOn = e.value == "on"
-            EventTypes.HOTSPOT -> state.hotspotOn = e.value == "on"
+            EventTypes.HOTSPOT -> {
+                if (e.value != "on" || state.hotspotOn != true) {
+                    state.hotspotClientCount = null
+                    state.hotspotClients = null
+                }
+                state.hotspotOn = e.value == "on"
+            }
             EventTypes.WIFI_CONNECTION -> {
                 state.wifiConnected = e.value == "on"
                 if (e.value == "off") state.currentSsid = null
@@ -297,6 +358,25 @@ class RuleEngine(
             EventTypes.GEOFENCE -> if (state.locationOn) {
                 state.noteGeofence(e.value2, e.value,
                     e.extras["locationElapsedMs"]?.toLongOrNull() ?: SystemClock.elapsedRealtime())
+            }
+            EventTypes.HOTSPOT_CLIENTS -> {
+                when (e.extras["ap"]) {
+                    "on" -> state.hotspotOn = true
+                    "off" -> state.hotspotOn = false
+                    "unknown" -> state.hotspotOn = null
+                }
+                state.hotspotClientCount = e.value?.toIntOrNull()?.takeIf { it in 0..128 }
+                state.hotspotClients = e.value2?.split(',')?.filter { it.isNotBlank() }?.toSet()
+            }
+            EventTypes.MEDIA_STATE -> {
+                state.mediaStates = runCatching {
+                    val payload = JSONObject(e.value ?: "{}")
+                    payload.keys().asSequence().take(32).filter(SignalKey.packageId::matches)
+                        .associateWith { pkg ->
+                            payload.optString(pkg).split(',').filter { it in setOf("playing", "paused", "stopped") }.toSet()
+                        }.filterValues { it.isNotEmpty() }
+                }.getOrDefault(emptyMap())
+                state.mediaObservedAt = SystemClock.elapsedRealtime()
             }
             EventTypes.NOTIF, EventTypes.APP_COLD, EventTypes.APP_KILLED, EventTypes.TICK -> Unit
         }
@@ -329,6 +409,13 @@ class RuleEngine(
                     .filter { it.type == ConditionType.GEOFENCE }
                     .distinct()
                     .toList()
+                val flowConditions = (enabledRules.flatMap { it.actions + it.restoreActions } +
+                    RuleStore.tasks().flatMap { it.actions }).flatMap { it.leaves() }.mapNotNull { it.wait?.condition }
+                geofenceConditions = (geofenceConditions + flowConditions.filter { it.type == ConditionType.GEOFENCE }).distinct()
+                val useHotspotClients = enabledRules.any { r ->
+                    (r.conditions + r.exitConditions).flatMap { it.leaves() }.any { it.type == ConditionType.HOTSPOT_CLIENTS }
+                } || flowConditions.any { it.type == ConditionType.HOTSPOT_CLIENTS }
+                syncHotspotMonitor(useHotspotClients)
                 reconcileRules(enabledRules, previousRules)
             }
             enabledRules
@@ -347,15 +434,70 @@ class RuleEngine(
 
         val now = SystemClock.elapsedRealtime()
         val wallTimeMillis = wallClock()
+        if (!previousPause && paused) {
+            pendingActionRuns.keys.toList().forEach { if (executor.cancelConditionWait(it)) pendingActionRuns.remove(it) }
+            sustained.keys.removeAll { !it.exit }
+        }
+        val freshSustain = HashSet<SustainKey>()
+        val validSustain = HashSet<SustainKey>()
+        var nextSustain: Long? = null
+        fun arm(deadline: Long) { nextSustain = minOf(nextSustain ?: deadline, deadline) }
+        fun durationState(c: Condition): Boolean? = when (c.type) {
+            ConditionType.BT_DEVICE -> c.param?.let(state::bluetoothDeviceState)?.let { connected ->
+                connected == (c.param2 == "connect")
+            }
+            ConditionType.WIFI_SSID -> when {
+                state.currentSsid != null -> (state.currentSsid == c.param) == (c.param2 == "connect")
+                state.wifiConnected == false -> c.param2 != "connect"
+                else -> null
+            }
+            else -> RuntimeDiagnostics.condition(c, e, state, observedEvents, now, wallTimeMillis)
+        }
+        for (rule in rules) {
+            val exiting = rule.id in triggered
+            if (!exiting && paused) continue
+            val conditions = if (exiting) rule.exitConditions else rule.conditions
+            conditions.forEachIndexed { group, condition ->
+                condition.leaves().forEachIndexed leaf@{ position, c ->
+                    if (c.sustainSeconds <= 0L) return@leaf
+                    val key = SustainKey(rule.id, rule.updatedAt, exiting, group, position)
+                    if (durationState(c) != true) return@leaf
+                    validSustain.add(key)
+                    val run = sustained.getOrPut(key) { SustainRun(now + c.sustainSeconds * 1_000L) }
+                    val deadline = if (!exiting) maxOf(run.until, now + cooldownRemaining(rule, now)) else run.until
+                    if (now < deadline) arm(deadline)
+                    else if (!run.announced && e.type != EventTypes.CONFIGURATION) freshSustain.add(key)
+                }
+            }
+        }
+        sustained.keys.retainAll(validSustain)
+        if (nextSustain != sustainDeadline) {
+            handler.removeCallbacks(sustainWake)
+            sustainDeadline = nextSustain
+            nextSustain?.let { handler.postDelayed(sustainWake, (it - now).coerceAtLeast(1L)) }
+        }
+        fun durationSatisfied(r: Rule, exit: Boolean, group: Int, position: Int) =
+            sustained[SustainKey(r.id, r.updatedAt, exit, group, position)]?.let { it.until <= now } == true
+        executor.notifyConditionWaits()
 
-        val diagnosticMatches = if (diagnosticsReporter != null && reportDue(now)) HashMap<String, Boolean>() else null
+        val diagnosticMatches = if (diagnosticsReporter != null) HashMap<String, Boolean>() else null
+        val outcomes = if (diagnosticsReporter != null) HashMap<String, String>() else null
+        val phaseBefore = if (outcomes != null) triggered.keys.toSet() else emptySet()
         // ---- 触发：未触发规则，按组合模式满足且至少一个条件由本事件新满足 ----
         for (r in rules) {
             if (paused || (previousPause && e.type == EventTypes.TICK) || e.type == EventTypes.CONFIGURATION) break
-            if (repeated && r.mode == RuleMode.ONE_SHOT) continue
+            if (repeated && r.mode == RuleMode.ONE_SHOT && freshSustain.none { it.id == r.id }) {
+                outcomes?.put(r.id, "重复信号已忽略"); continue
+            }
+            if (e.type == EventTypes.NOTIFICATION_MATCH && (e.pkg != r.id || e.value2 != r.updatedAt.toString())) continue
             if (synchronized(triggered) { triggered.containsKey(r.id) } ||
-                pendingActionRuns.containsKey(r.id) || executor.isPending(r.id) || r.conditions.isEmpty()) continue
-            if (cooldownRemaining(r, now) > 0) continue
+                pendingActionRuns.containsKey(r.id) || executor.isPending(r.id) || r.conditions.isEmpty()) {
+                outcomes?.put(r.id, if (executor.waitRemaining(r.id) != null) "正在等待条件"
+                    else if (pendingActionRuns.containsKey(r.id) || executor.isPending(r.id)) "正在执行"
+                    else if (r.id in triggered) "规则已生效，等待退出" else "没有触发条件")
+                continue
+            }
+            if (cooldownRemaining(r, now) > 0) { outcomes?.put(r.id, "处于冷却期"); continue }
             val stateful = r.mode == RuleMode.STATEFUL
             val opportunities = if (!stateful && e.type == EventTypes.TICK) tickOpportunities(r, now, wallTimeMillis)
                 else emptyMap()
@@ -368,19 +510,58 @@ class RuleEngine(
                             timerEditedAt[r.id] ?: Long.MIN_VALUE), r)
                     candidate?.takeUnless { timerHistory.contains(r.id, it.key) }?.let { condition to it }
                 }.toMap()
-            if (timers.isEmpty() && !TriggerSchedule.allowsAtMillis(r.scheduleMode, r.allowedDaysMask, wallTimeMillis))
+            if (timers.isEmpty() && !TriggerSchedule.allowsAtMillis(r.scheduleMode, r.allowedDaysMask, wallTimeMillis)) {
+                outcomes?.put(r.id, "当前日期不允许触发")
                 continue
-            val matches = ConditionEvaluator.triggerSatisfied(r.conditions, r.triggerMode, e, state, now, wallTimeMillis,
-                timerMatches = { it in timers }) { c ->
-                    opportunities[c]?.let { it != previous[c] } ?: true
+            }
+            val matches = if (r.conditions.none { root -> root.leaves().any { it.sustainSeconds > 0 } }) {
+                ConditionEvaluator.triggerSatisfied(r.conditions, r.triggerMode, e, state, now, wallTimeMillis,
+                    timerMatches = { it in timers }) { c -> opportunities[c]?.let { it != previous[c] } ?: true }
+            } else {
+                val rangesAllow = r.conditions.filter { it.type == ConditionType.TIME_RANGE }
+                    .all { ConditionEvaluator.stateSatisfied(it, state, now, wallTimeMillis) }
+                val groups = r.conditions.mapIndexedNotNull { group, root ->
+                    if (root.type == ConditionType.TIME_RANGE) return@mapIndexedNotNull null
+                    var matched = false
+                    var fresh = false
+                    root.leaves().forEachIndexed { position, c ->
+                        val ok = when {
+                            c.sustainSeconds > 0 -> durationSatisfied(r, false, group, position)
+                            c.type == ConditionType.TIMER -> c in timers
+                            else -> ConditionEvaluator.satisfiedForCurrentEvent(c, e, state, now, wallTimeMillis)
+                        }
+                        if (ok) {
+                            matched = true
+                            fresh = fresh || if (c.sustainSeconds > 0)
+                                SustainKey(r.id, r.updatedAt, false, group, position) in freshSustain
+                            else ConditionEvaluator.freshFor(c, e) && (opportunities[c]?.let { it != previous[c] } ?: true)
+                        }
+                    }
+                    matched to fresh
+                }
+                rangesAllow && groups.any { it.second } &&
+                    (r.triggerMode != com.github.voxqon.xposed.autoflow.model.TriggerMode.ALL || groups.all { it.first })
             }
             diagnosticMatches?.put(r.id, matches)
             if (!matches) continue
+            val taskSnapshot = RuleStore.tasks()
+            val resolution = runCatching {
+                TaskLibrary.resolve(r.actions, taskSnapshot) to TaskLibrary.resolve(r.restoreActions, taskSnapshot)
+            }
+            val execution = resolution.getOrNull()
+            if (execution == null) {
+                outcomes?.put(r.id, "任务引用无效，无法执行")
+                executor.executeSkipped(r.id, r.name, "触发执行", resolution.exceptionOrNull()?.message ?: "任务引用无效")
+                continue
+            }
             if (stateful) {
                 val snapshot = BooleanArray(r.exitConditions.size) {
-                    ConditionEvaluator.satisfiedForCurrentEvent(r.exitConditions[it], e, state, now, wallTimeMillis)
+                    r.exitConditions[it].leaves().any { c ->
+                        c.sustainSeconds == 0L &&
+                            ConditionEvaluator.satisfiedForCurrentEvent(c, e, state, now, wallTimeMillis)
+                    }
                 }
-                triggered[r.id] = TriggeredState(r, snapshot, BooleanArray(snapshot.size), wallTimeMillis)
+                triggered[r.id] = TriggeredState(r, snapshot, BooleanArray(snapshot.size), wallTimeMillis, execution.second)
             } else if (opportunities.isNotEmpty()) {
                 consumedTicks[r.id] = previous + opportunities
             }
@@ -388,22 +569,26 @@ class RuleEngine(
                 timerHistory.consume(r.id, timers.values.map { it.key })
             }
             lastTriggeredAt[r.id] = now
-            XLog.i("rule TRIGGER \"${r.name}\" by event ${e.type}(${e.pkg ?: e.value})")
+            outcomes?.put(r.id, "条件符合，已提交动作")
+            XLog.i("rule TRIGGER \"${r.name}\" by event ${e.type}")
             val reason = if (timers.values.any { it.delayed }) "定时补跑 · ${eventReason(e)}" else eventReason(e)
-            executeActions(r, "触发执行", reason, r.actions, capture = stateful)
+            executeActions(r, "触发执行", reason, execution.first, capture = stateful, resolved = true, eventType = e.type)
         }
 
         // ---- 退出：已触发规则，任一退出条件满足（或关系）即恢复 ----
         for (r in rules) {
             val triggerState = synchronized(triggered) { triggered[r.id] } ?: continue
             if (r.exitConditions.isEmpty()) continue
+            val exitEvent = if (e.type == EventTypes.NOTIFICATION_MATCH &&
+                (e.pkg != r.id || e.value2 != r.updatedAt.toString())) Event(EventTypes.CONFIGURATION) else e
             val fired = r.exitConditions.indices.any { i ->
                 val c = r.exitConditions[i]
-                val sNow = c.leaves().any { leaf ->
-                    if (leaf.type == ConditionType.TIMER && e.type == EventTypes.TICK)
+                val sNow = c.leaves().withIndex().any { (position, leaf) ->
+                    if (leaf.sustainSeconds > 0) durationSatisfied(r, true, i, position)
+                    else if (leaf.type == ConditionType.TIMER && e.type == EventTypes.TICK)
                         TimerSchedule.recent(leaf, wallTimeMillis, r.timerCatchUpMinutes,
                             maxOf(Math.floorDiv(triggerState.triggeredAtWall, 60_000) * 60_000, clockChangedAt)) != null
-                    else ConditionEvaluator.satisfiedForCurrentEvent(leaf, e, state, now, wallTimeMillis)
+                    else ConditionEvaluator.satisfiedForCurrentEvent(leaf, exitEvent, state, now, wallTimeMillis)
                 }
                 if (!sNow) triggerState.exitObservedFalse[i] = true
                 ConditionEvaluator.shouldExit(
@@ -413,14 +598,21 @@ class RuleEngine(
                 )
             }
             if (fired) {
+                outcomes?.put(r.id, "退出条件符合，已提交恢复")
                 synchronized(triggered) { triggered.remove(r.id) }
                 XLog.i("rule RESTORE \"${r.name}\" by event ${e.type}(${e.pkg ?: e.value})")
-                executeActions(r, "退出恢复", eventReason(e), r.restoreActions,
-                    capture = false, restoreCaptured = true)
+                executeActions(r, "退出恢复", eventReason(e), triggerState.restoreSteps,
+                    capture = false, restoreCaptured = true, resolved = true, eventType = e.type)
             }
         }
 
-        reportDiagnostics(rules, e, now, wallTimeMillis, repeated, diagnosticMatches)
+        freshSustain.forEach { sustained[it]?.announced = true }
+        // Start timers for the newly active phase using the latest already observed state.
+        if (rules.any { rule -> rule.id in triggered && (rule.exitConditions.any { c -> c.leaves().any { it.sustainSeconds > 0 } }) &&
+                sustained.keys.none { it.id == rule.id && it.exit } && rule.id in lastTriggeredAt && lastTriggeredAt[rule.id] == now }) {
+            handler.post { onEvent(Event(EventTypes.CONTINUITY)) }
+        }
+        reportDiagnostics(rules, e, now, wallTimeMillis, repeated, diagnosticMatches, outcomes, phaseBefore, freshSustain)
         scheduleWake(rules, wallTimeMillis, e.type == EventTypes.TICK)
 
     }
@@ -454,11 +646,35 @@ class RuleEngine(
     private fun reportDue(now: Long) = lastReport < 0 || now - lastReport >= 15_000L
 
     private fun reportDiagnostics(rules: List<Rule>, event: Event, now: Long, wall: Long, repeated: Boolean,
-        matches: Map<String, Boolean>?) {
+        matches: Map<String, Boolean>?, outcomes: Map<String, String>?, phaseBefore: Set<String>,
+        fresh: Set<SustainKey>) {
         val reporter = diagnosticsReporter ?: return
         val sample = rules.take(RuntimeDiagnostics.MAX_RULES)
         for (rule in sample) {
-            if ((rule.conditions + rule.exitConditions).none { ConditionEvaluator.relevant(it, event) }) continue
+            if (event.type == EventTypes.NOTIFICATION_MATCH && (event.pkg != rule.id || event.value2 != rule.updatedAt.toString())) continue
+            val exit = rule.id in phaseBefore
+            val relevant = (rule.conditions + rule.exitConditions).any { ConditionEvaluator.relevant(it, event) } ||
+                fresh.any { it.id == rule.id }
+            if (!relevant) continue
+            val conditions = (if (exit) rule.exitConditions else rule.conditions)
+                .take(RuntimeDiagnostics.MAX_CONDITIONS).mapIndexed { index, root ->
+                    RuntimeDiagnostics.any(root.leaves().mapIndexed { leaf, c ->
+                        val result = RuntimeDiagnostics.condition(c, event, state, observedEvents, now, wall)
+                        if (c.sustainSeconds == 0L || result != true) result else
+                            sustained[SustainKey(rule.id, rule.updatedAt, exit, index, leaf)]?.let { now >= it.until } ?: false
+                    })
+                }
+            val reason = outcomes?.get(rule.id) ?: when {
+                paused && !exit -> "自动化已暂停"
+                conditions.any { it == false } -> "有条件未满足"
+                conditions.any { it == null } -> "部分条件状态未知或未评估"
+                matches?.get(rule.id) == false -> "没有新的触发边沿"
+                else -> "仅检查状态，未提交动作"
+            }
+            decisionTrace.append(BoundedDecisionTrace.Entry(rule.id, now, wall, rule.updatedAt, event.type,
+                if (exit) "退出判断" else "触发判断", conditions,
+                if (reason.startsWith("条件符合") || reason.startsWith("退出条件符合")) "已提交" else "未提交",
+                reason, priority = rule.priority))
             val events = recentRelevant.getOrPut(rule.id) { ArrayDeque() }
             if (events.lastOrNull()?.let { it.first == event.type && wall - it.second in 0..5_000L } == true) continue
             if (events.size == 3) events.removeFirst()
@@ -481,6 +697,7 @@ class RuleEngine(
                 conditions.put(satisfied ?: JSONObject.NULL)
             }
             entries.put(JSONObject().put("id", rule.id).put("updated", rule.updatedAt).put("phase", phase)
+                .put("wait", executor.waitRemaining(rule.id) ?: JSONObject.NULL)
                 .put("cooldown", cooldown).put("conditions", conditions)
                 .put("date", TriggerSchedule.allowsAtMillis(rule.scheduleMode, rule.allowedDaysMask, wall))
                 .put("repeat", repeated && rule.mode == RuleMode.ONE_SHOT)
@@ -492,6 +709,13 @@ class RuleEngine(
         val payload = JSONObject().put("wall", wall).put("elapsed", now)
             .put("location", if (EventTypes.LOCATION in observedEvents) state.locationOn else JSONObject.NULL)
             .put("rules", entries)
+            .put("trace", JSONArray().apply {
+                decisionTrace.snapshot().takeLast(320).forEach { entry ->
+                    put(JSONObject().put("id", entry.ruleId).put("time", entry.atWallMs).put("version", entry.version)
+                        .put("event", entry.event).put("phase", entry.source).put("outcome", entry.outcome).put("reason", entry.reason)
+                        .put("conditions", JSONArray().apply { entry.conditions.forEach { put(it ?: JSONObject.NULL) } }))
+                }
+            })
         // Transient IPC failures must not interfere with action execution or generate event logs.
         runCatching { reporter(payload) }
     }
@@ -502,7 +726,7 @@ class RuleEngine(
         val active = LinkedHashMap<String, Rule>()
         previousRules.filter { it.id in lastTriggeredAt }.forEach { active[it.id] = it }
         synchronized(triggered) { triggered.values.forEach { active[it.rule.id] = it.rule } }
-        pendingActionRuns.values.forEach { active[it.rule.id] = it.rule }
+        pendingActionRuns.values.filterNot { it.rule.id.startsWith("task-") }.forEach { active[it.rule.id] = it.rule }
         active.values.forEach { rule ->
             val current = byId[rule.id]
             if (current != null && sameTriggerConfig(rule, current)) return@forEach
@@ -518,7 +742,7 @@ class RuleEngine(
                 if (current == null) "规则已被禁用或删除" else "规则配置发生变化", emptyList(),
                 capture = false, restoreCaptured = true)
         }
-        lastTriggeredAt.keys.retainAll(byId.keys)
+        lastTriggeredAt.keys.removeAll { it !in byId && !it.startsWith("task-") }
         recentRelevant.keys.retainAll(rules.take(RuntimeDiagnostics.MAX_RULES).map { it.id }.toSet())
     }
 
@@ -551,7 +775,13 @@ class RuleEngine(
             EventTypes.BT_CONNECTION -> "蓝牙连接状态变化"
             else -> event.type
         }
-        return listOfNotNull(name, event.pkg, event.value, event.value2).joinToString(" · ")
+        return when (event.type) {
+            EventTypes.NOTIFICATION_MATCH -> "通知符合筛选"
+            EventTypes.MEDIA_STATE -> "媒体播放状态变化"
+            EventTypes.HOTSPOT_CLIENTS -> "热点连接设备变化"
+            EventTypes.CONTINUITY -> "条件达到持续时长"
+            else -> listOfNotNull(name, event.pkg, event.value, event.value2).joinToString(" · ")
+        }
     }
 
     private fun executeActions(
@@ -561,7 +791,15 @@ class RuleEngine(
         actions: List<Action>,
         capture: Boolean,
         restoreCaptured: Boolean = false,
+        resolved: Boolean = false,
+        taskId: String? = null,
+        eventType: String? = null,
     ) {
+        val prepared = if (resolved) actions else runCatching { TaskLibrary.resolve(actions, RuleStore.tasks(), taskId) }
+            .getOrElse {
+                executor.executeSkipped(rule.id, rule.name, phase, it.message ?: "任务引用无效")
+                return
+            }
         pendingActionRuns.remove(rule.id)
         if (restoreCaptured) executor.cancelPending(rule.id)
         val run = PendingActionRun(rule)
@@ -570,12 +808,21 @@ class RuleEngine(
             if (pendingActionRuns[rule.id] === run) pendingActionRuns.remove(rule.id)
         }
         try {
-            executor.executeLogged(rule, phase, reason, actions, capture, restoreCaptured, handler,
+            executor.executeLogged(rule, phase, reason, prepared, capture, restoreCaptured, handler,
                 awaitResults = rule.mode == RuleMode.ONE_SHOT,
                 branchState = { condition ->
-                    RuntimeDiagnostics.condition(condition, Event(EventTypes.CONFIGURATION), state,
+                    if (condition.type == ConditionType.BT_DEVICE) {
+                        condition.param?.let(state::bluetoothDeviceState)?.let { it == (condition.param2 == "connect") }
+                    } else if (condition.type == ConditionType.WIFI_SSID) {
+                        when {
+                            state.currentSsid != null -> (state.currentSsid == condition.param) == (condition.param2 == "connect")
+                            state.wifiConnected == false -> condition.param2 != "connect"
+                            else -> null
+                        }
+                    } else RuntimeDiagnostics.condition(condition, Event(EventTypes.CONFIGURATION), state,
                         observedEvents, SystemClock.elapsedRealtime(), wallClock())
                 },
+                eventType = eventType, batteryPercent = state.batteryLevel.takeIf { it in 0..100 },
                 onDispatched = ::finish)
         } catch (t: Throwable) {
             finish()
@@ -589,7 +836,8 @@ class RuleEngine(
             a.triggerMode == b.triggerMode && a.allowedDaysMask == b.allowedDaysMask &&
             a.scheduleMode == b.scheduleMode && a.cooldownSeconds == b.cooldownSeconds && a.mode == b.mode &&
             a.timerCatchUpMinutes == b.timerCatchUpMinutes && a.volumeArbitration == b.volumeArbitration &&
-            a.priority == b.priority
+            a.priority == b.priority && a.settingArbitration == b.settingArbitration &&
+            a.recoveryPolicy == b.recoveryPolicy
 
     private fun scheduleWake(rules: List<Rule>, wall: Long, evaluatedTimer: Boolean) {
         val schedule = wakeScheduler ?: return
@@ -630,6 +878,34 @@ class RuleEngine(
         state.retainGeofences(conditions.mapNotNull { GeofenceSpec.parse(it.param)?.id }.toSet())
         runCatching { geofenceObserver?.invoke(conditions, locationEnabled) }
             .onFailure { XLog.e("geofence monitor sync failed", it) }
+    }
+
+    private fun syncHotspotMonitor(needed: Boolean) {
+        if (needed == hotspotRequested) return
+        hotspotRequested = needed
+        val generation = ++hotspotGeneration
+        hotspotMonitor?.close()
+        hotspotMonitor = null
+        state.hotspotClientCount = null
+        state.hotspotClients = null
+        if (!needed) return
+        val ctx = executor.systemContext() ?: return
+        runCatching {
+            val monitor = HotspotClientMonitor(ctx, java.util.concurrent.Executor { work -> handler.post(work) }) { snapshot ->
+                if (generation == hotspotGeneration) {
+                    val ap = when (snapshot.availability) {
+                        HotspotClientSnapshot.Availability.IDLE, HotspotClientSnapshot.Availability.CONNECTED,
+                        HotspotClientSnapshot.Availability.CLIENTS_UNKNOWN -> "on"
+                        HotspotClientSnapshot.Availability.AP_OFF -> "off"
+                        else -> "unknown"
+                    }
+                    post(Event(EventTypes.HOTSPOT_CLIENTS, value = snapshot.clientCount?.toString(),
+                        value2 = snapshot.deviceKeys?.take(128)?.joinToString(","), extras = mapOf("ap" to ap)))
+                }
+            }
+            if (monitor.start()) hotspotMonitor = monitor
+            else XLog.i("Soft AP client data unavailable")
+        }.onFailure { XLog.w("Soft AP client monitoring unavailable") }
     }
 
     /** Active time-based rules tick every 30s; idle heartbeats notice newly saved rules. */

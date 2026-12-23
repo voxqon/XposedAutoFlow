@@ -41,6 +41,16 @@ import com.github.voxqon.xposed.autoflow.model.SoundKind
 import com.github.voxqon.xposed.autoflow.model.SoundSpec
 import com.github.voxqon.xposed.autoflow.model.TimeRangeSpec
 import com.github.voxqon.xposed.autoflow.model.TriggerMode
+import com.github.voxqon.xposed.autoflow.model.AutomationTask
+import com.github.voxqon.xposed.autoflow.model.MAX_SUSTAIN_SECONDS
+import com.github.voxqon.xposed.autoflow.model.MAX_WAIT_SECONDS
+import com.github.voxqon.xposed.autoflow.model.WaitSpec
+import com.github.voxqon.xposed.autoflow.model.WaitTimeout
+import com.github.voxqon.xposed.autoflow.model.TaskLibrary
+import com.github.voxqon.xposed.autoflow.model.ActionResultBranch
+import com.github.voxqon.xposed.autoflow.model.RecoveryPolicy
+import com.github.voxqon.xposed.autoflow.model.SignalKey
+import com.github.voxqon.xposed.autoflow.model.leaves
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
@@ -79,6 +89,8 @@ class EditorActivity : AppCompatActivity() {
     private var advancedExpanded = false
 
     private var editingId: String? = null
+    private val taskMode get() = intent.hasExtra(EXTRA_TASK)
+    private var geofenceSustain = 0L
     private var templateIndex = -1
     private var initialSnapshot = ""
     private var geofenceExitCondition = false
@@ -103,6 +115,7 @@ class EditorActivity : AppCompatActivity() {
                     fence.id,
                     direction ?: "any",
                     data.getStringExtra(GeofencePickerActivity.EXTRA_NAME),
+                    sustainSeconds = geofenceSustain.takeIf { GeofenceSpec.isStateMode(direction) } ?: 0L,
                 )
                 val target = if (geofenceInGroup) groupDraft
                 else if (geofenceExitCondition) exitConditions else conditions
@@ -188,6 +201,7 @@ class EditorActivity : AppCompatActivity() {
         geofenceExitCondition = savedInstanceState?.getBoolean(STATE_GEOFENCE_EXIT) ?: false
         geofenceEditIndex = savedInstanceState?.getInt(STATE_GEOFENCE_INDEX, -1) ?: -1
         geofenceInGroup = savedInstanceState?.getBoolean(STATE_GEOFENCE_GROUP) ?: false
+        geofenceSustain = savedInstanceState?.getLong("geofence_sustain") ?: 0L
         groupExit = savedInstanceState?.getBoolean(STATE_GROUP_EXIT) ?: false
         groupIndex = savedInstanceState?.getInt(STATE_GROUP_INDEX, -1) ?: -1
         groupDraft = savedInstanceState?.getString(STATE_GROUP_DRAFT)?.let {
@@ -199,8 +213,14 @@ class EditorActivity : AppCompatActivity() {
         val draft = savedInstanceState?.getString(STATE_DRAFT)
             ?.let { RuleJson.rulesFromJson(it).firstOrNull() }
         val existingRule = editingId?.let { id -> AppPrefs.loadRules(this).firstOrNull { it.id == id } }
-        val source = draft ?: existingRule ?: RuleTemplates.draft(templateIndex)
+        val taskId = intent.getStringExtra(EXTRA_TASK)
+        val task = if (taskMode) AppPrefs.loadTasks(this).firstOrNull { it.id == taskId } else null
+        val source = draft ?: existingRule ?: task?.let {
+            Rule(it.id, it.name, false, emptyList(), it.actions, emptyList(), emptyList(),
+                it.updatedAt, it.updatedAt, mode = RuleMode.ONE_SHOT)
+        } ?: RuleTemplates.draft(templateIndex)
         if (templateIndex >= 0) titleView.text = "模板草稿 · 保存后停用"
+        if (taskMode) titleView.text = if (task == null) "新建任务" else "编辑任务"
 
         val savedGroups = AppPrefs.groups(this)
         val initialGroup = source?.group
@@ -216,6 +236,10 @@ class EditorActivity : AppCompatActivity() {
         val catchUpEdit = findViewById<EditText>(R.id.editTimerCatchUp)
         val priorityEdit = findViewById<EditText>(R.id.editRulePriority)
         val arbitrationSwitch = findViewById<SwitchMaterial>(R.id.switchVolumeArbitration)
+        val settingsSwitch = findViewById<SwitchMaterial>(R.id.switchSettingArbitration)
+        val recovery = findViewById<Spinner>(R.id.spinnerRecovery)
+        recovery.adapter = ArrayAdapter(this, R.layout.item_spinner_selected, RecoveryPolicy.entries.map { it.label })
+            .apply { setDropDownViewResource(R.layout.item_spinner_dropdown) }
 
         source?.let { r ->
             spinnerRuleMode.setSelection(r.mode.ordinal)
@@ -228,6 +252,8 @@ class EditorActivity : AppCompatActivity() {
                 priorityEdit.setText(r.priority.toString())
                 arbitrationSwitch.isChecked = r.volumeArbitration
             }
+            settingsSwitch.isChecked = r.settingArbitration
+            recovery.setSelection(r.recoveryPolicy.ordinal)
             allowedDaysMask = (r.allowedDaysMask and ALL_DAYS_MASK).takeIf { it != 0 } ?: ALL_DAYS_MASK
             spinnerAllowedDays.setSelection(r.scheduleMode.ordinal)
             allowedDayChips.forEach { (bit, chip) -> chip.isChecked = (allowedDaysMask and bit) != 0 }
@@ -250,6 +276,7 @@ class EditorActivity : AppCompatActivity() {
             (cooldownEdit.text.toString().toLongOrNull() ?: 0L) > 0L ||
                 (catchUpEdit.text.toString().toIntOrNull() ?: 0) > 0 ||
                 arbitrationSwitch.isChecked ||
+                settingsSwitch.isChecked ||
                 conditions.any { it.type == ConditionType.TIMER }
             )
         applyAdvancedVisibility()
@@ -286,6 +313,10 @@ class EditorActivity : AppCompatActivity() {
             updateRuleModeHint()
             updateAdvancedSummary()
         }
+        settingsSwitch.setOnCheckedChangeListener { _, _ ->
+            updateRuleModeHint()
+            updateAdvancedSummary()
+        }
 
         findViewById<View>(R.id.btnAddCondition).setOnClickListener { pickType(true) { c, _ -> conditions.add(c as Condition); redraw() } }
         findViewById<View>(R.id.btnAddExitCondition).setOnClickListener { pickType(true, exitCondition = true) { c, _ -> exitConditions.add(c as Condition); redraw() } }
@@ -294,10 +325,26 @@ class EditorActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnAddAction).setOnClickListener { pickType(false) { _, a -> actions.add(a as Action); redraw() } }
         findViewById<View>(R.id.btnAddRestoreAction).setOnClickListener { pickType(false, restoreAction = true) { _, a -> restoreActions.add(a as Action); redraw() } }
         findViewById<View>(R.id.btnSave).setOnClickListener { save() }
+        findViewById<View>(R.id.btnCheckRule).apply {
+            visibility = if (taskMode) View.GONE else View.VISIBLE
+            setOnClickListener {
+                RuleJson.ruleFromJson(org.json.JSONObject(currentDraftSignature()))?.let { draft ->
+                    if (draft.configIssue != null || draft.conditions.isEmpty()) {
+                        Toast.makeText(this@EditorActivity, draft.configIssue ?: "请先添加触发条件", Toast.LENGTH_LONG).show()
+                    } else DiagnosticsUi.simulationInputs(this@EditorActivity, draft)
+                }
+            }
+        }
 
         updateCooldownHelper()
         updateAdvancedSummary()
         redraw()
+        if (taskMode) {
+            listOf(R.id.cardFlowSummary, R.id.cardTriggerConditions, R.id.cardRuleOptions,
+                R.id.spinnerRuleGroup, R.id.spinnerRuleMode, R.id.textRuleModeHint).forEach {
+                findViewById<View>(it).visibility = View.GONE
+            }
+        }
         if (groupDraft != null) showGroupDialog()
     }
 
@@ -364,11 +411,14 @@ class EditorActivity : AppCompatActivity() {
             group = groupOptions.getOrNull(spinnerRuleGroup.selectedItemPosition),
             timerCatchUpMinutes = findViewById<EditText>(R.id.editTimerCatchUp).text.toString().trim().toIntOrNull() ?: 0,
             volumeArbitration = findViewById<SwitchMaterial>(R.id.switchVolumeArbitration).isChecked,
+            settingArbitration = findViewById<SwitchMaterial>(R.id.switchSettingArbitration).isChecked,
+            recoveryPolicy = selectedRecovery(),
             priority = findViewById<EditText>(R.id.editRulePriority).text.toString().trim().toIntOrNull() ?: 0,
         ),
     ).toString()
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putLong("geofence_sustain", geofenceSustain)
         outState.putBoolean(STATE_GEOFENCE_EXIT, geofenceExitCondition)
         outState.putInt(STATE_GEOFENCE_INDEX, geofenceEditIndex)
         outState.putBoolean(STATE_GEOFENCE_GROUP, geofenceInGroup)
@@ -400,6 +450,8 @@ class EditorActivity : AppCompatActivity() {
                             ?: ScheduleMode.EVERYDAY,
                         allowedDaysMask = selectedAllowedDaysMask() ?: allowedDaysMask,
                         mode = selectedRuleMode(),
+                        settingArbitration = findViewById<SwitchMaterial>(R.id.switchSettingArbitration).isChecked,
+                        recoveryPolicy = selectedRecovery(),
                         group = groupOptions.getOrNull(spinnerRuleGroup.selectedItemPosition),
                     ),
                 ),
@@ -420,16 +472,23 @@ class EditorActivity : AppCompatActivity() {
         groupChild: Boolean = false,
         branchCondition: Boolean = false,
         branchChild: Boolean = false,
+        waitCondition: Boolean = false,
         onPicked: (Any, Any) -> Unit,
     ) {
         val dialogView = LayoutInflater.from(this).inflate(R.layout.dialog_pick_item, null, false)
         val spinner = dialogView.findViewById<Spinner>(R.id.dialogSpinner)
         val conditionPicker = if (condition) {
             ConditionPickerEditor(this, dialogView, initial?.type, groupChild) {
-                !branchCondition || ActionBranch.supports(it)
+                when {
+                    waitCondition -> it != ConditionType.GEOFENCE &&
+                        (it in setOf(ConditionType.WIFI_SSID, ConditionType.BT_DEVICE) ||
+                            (ActionBranch.supports(it) && Condition(it).supportsSustain()))
+                    else -> !branchCondition || ActionBranch.supports(it)
+                }
             }
         } else null
-        val actionTypes = ActionType.entries.filter { !branchChild || it != ActionType.IF_ELSE }
+        val actionTypes = ActionType.entries.filter { !branchChild || it !in setOf(ActionType.IF_ELSE,
+            ActionType.WAIT_UNTIL, ActionType.HTTP_REQUEST) }
         val paramEdit = dialogView.findViewById<EditText>(R.id.dialogParam1)
         val param2Edit = dialogView.findViewById<EditText>(R.id.dialogParam2)
         val paramLayout = dialogView.findViewById<TextInputLayout>(R.id.layoutInputParam1)
@@ -440,6 +499,30 @@ class EditorActivity : AppCompatActivity() {
         val quickSlider = dialogView.findViewById<Slider>(R.id.dialogQuickSlider)
         val quickPresets = dialogView.findViewById<ChipGroup>(R.id.dialogQuickPresets)
         val delayPresets = dialogView.findViewById<ChipGroup>(R.id.dialogDelayPresets)
+        val inner = (dialogView as androidx.core.widget.NestedScrollView).getChildAt(0) as LinearLayout
+        val durationBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        val durationEdit = EditText(this).apply {
+            hint = "持续满足（0 表示关闭）"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            minHeight = (48 * resources.displayMetrics.density).toInt()
+            setText(initial?.sustainSeconds?.takeIf { it > 0 }?.toString())
+        }
+        val durationUnits = Spinner(this).apply {
+            adapter = ArrayAdapter(this@EditorActivity, R.layout.item_spinner_selected, listOf("秒", "分钟", "小时"))
+            contentDescription = "持续时间单位"
+        }
+        durationBox.addView(durationEdit)
+        durationBox.addView(durationUnits)
+        durationBox.addView(ChipGroup(this).apply {
+            listOf("关闭" to (0 to 0), "30 秒" to (30 to 0), "2 分钟" to (2 to 1),
+                "5 分钟" to (5 to 1), "20 分钟" to (20 to 1)).forEach { (label, setting) ->
+                addView(Chip(this@EditorActivity).apply {
+                    text = label
+                    setOnClickListener { durationEdit.setText(setting.first.toString()); durationUnits.setSelection(setting.second) }
+                })
+            }
+        })
+        inner.addView(durationBox)
 
         var syncingQuickSlider = false
         paramEdit.doAfterTextChanged {
@@ -548,6 +631,9 @@ class EditorActivity : AppCompatActivity() {
 
         fun updateHints() {
             val type = conditionPicker?.selectedType
+            durationBox.visibility = if (type != null && !branchCondition && !waitCondition &&
+                (Condition(type).supportsSustain() || type in setOf(ConditionType.WIFI_SSID,
+                    ConditionType.BT_DEVICE, ConditionType.GEOFENCE))) View.VISIBLE else View.GONE
             val group = type == ConditionType.GROUP
             val geofence = type == ConditionType.GEOFENCE
             val timer = type == ConditionType.TIMER
@@ -556,7 +642,8 @@ class EditorActivity : AppCompatActivity() {
             val app = type?.isAppCondition == true || actionType?.isAppAction == true
             val switch = type?.isSwitchCondition == true || actionType?.isSwitchAction == true
             val sound = actionType == ActionType.PLAY_SOUND
-            val specialized = geofence || group || app || timer || timeRange || switch || sound
+            val specialized = geofence || group || app || timer || timeRange || switch || sound ||
+                type == ConditionType.NOTIFICATION || actionType in setOf(ActionType.TASK_REFERENCE, ActionType.HTTP_REQUEST)
             soundOptions.visibility = if (sound) View.VISIBLE else View.GONE
             val showDelay = !condition && actionType != ActionType.IF_ELSE
             actionDelayLayout.visibility = if (showDelay) View.VISIBLE else View.GONE
@@ -567,11 +654,13 @@ class EditorActivity : AppCompatActivity() {
             val hint = if (condition) type?.paramHint else actionType?.paramHint
             paramLayout.visibility = if (specialized || hint == null) View.GONE else View.VISIBLE
             param2Layout.visibility = if (specialized || hint == null) View.GONE else View.VISIBLE
-            if (condition && type !in setOf(ConditionType.WIFI_SSID, ConditionType.BT_DEVICE)) {
+            if (condition && type !in setOf(ConditionType.WIFI_SSID, ConditionType.BT_DEVICE,
+                    ConditionType.MEDIA_STATE, ConditionType.HOTSPOT_CLIENTS)) {
                 param2Layout.visibility = View.GONE
             }
             if (!condition && actionType != ActionType.BROADCAST && actionType != ActionType.CUSTOM_NOTIFICATION &&
-                actionType != ActionType.WIFI_CONNECTION && actionType != ActionType.BLUETOOTH_CONNECTION) {
+                actionType != ActionType.WIFI_CONNECTION && actionType != ActionType.BLUETOOTH_CONNECTION &&
+                actionType != ActionType.MEDIA_CONTROL) {
                 param2Layout.visibility = View.GONE
             }
             paramLayout.error = null
@@ -589,6 +678,8 @@ class EditorActivity : AppCompatActivity() {
                 geofence -> getString(R.string.geofence_title)
                 group -> "组内条件为「或」关系，点击下方按钮编辑成员"
                 actionType == ActionType.IF_ELSE -> "执行时实时检查当前状态，选择执行不同分支"
+                actionType == ActionType.WAIT_UNTIL -> "状态不满足时暂停本次执行，到期可继续、停止或执行备用动作"
+                type == ConditionType.NOTIFICATION -> "在应用本地筛选，通知正文不会出现在日志中"
                 actionType == ActionType.SYSTEM_ALARM -> "调用系统闹钟创建一次性定时（无需参数）"
                 hint == null -> "此类型无需额外参数"
                 else -> ""
@@ -605,22 +696,35 @@ class EditorActivity : AppCompatActivity() {
             if (condition) {
                 param2Layout.helperText = when (type) {
                     ConditionType.WIFI_SSID, ConditionType.BT_DEVICE -> "第二参数：connect / disconnect / any / not_connected"
+                    ConditionType.MEDIA_STATE -> "playing（播放中）/ paused（暂停）/ stopped（停止）"
+                    ConditionType.HOTSPOT_CLIENTS -> "any（有连接）/ empty（空闲）/ at_least（数量）/ connected / disconnected"
                     else -> null
                 }
             } else {
-                param2Layout.helperText = if (actionType == ActionType.BROADCAST) "广播附加参数：k=v,k2=v2" else null
+                param2Layout.helperText = when (actionType) {
+                    ActionType.BROADCAST -> "广播附加参数：k=v,k2=v2"
+                    ActionType.MEDIA_CONTROL -> "play / pause / toggle / previous / next / stop"
+                    else -> null
+                }
             }
             paramEdit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
                 if (!condition && actionType == ActionType.SHELL) InputType.TYPE_TEXT_FLAG_MULTI_LINE else 0
             if (type in setOf(
                     ConditionType.BATTERY_ABOVE, ConditionType.BATTERY_BELOW,
                     ConditionType.SCREEN_ON_FOR, ConditionType.SCREEN_OFF_FOR,
-                ) || actionType == ActionType.VIBRATE || actionType?.isVolumeAction == true) {
+                ) || actionType in setOf(ActionType.VIBRATE, ActionType.SCREEN_BRIGHTNESS,
+                    ActionType.SCREEN_TIMEOUT, ActionType.KEEP_AWAKE) || actionType?.isVolumeAction == true) {
                 paramEdit.inputType = InputType.TYPE_CLASS_NUMBER
             }
 
             // Contextual slider & quick preset chips
             when {
+                actionType == ActionType.SCREEN_BRIGHTNESS -> setupQuickPresets(true,
+                    listOf("15%" to "15", "30%" to "30", "50%" to "50", "100%" to "100"))
+                actionType == ActionType.SCREEN_TIMEOUT -> setupQuickPresets(false,
+                    listOf("15 秒" to "15", "30 秒" to "30", "1 分钟" to "60", "2 分钟" to "120",
+                        "5 分钟" to "300", "10 分钟" to "600"))
+                actionType == ActionType.AUTO_BRIGHTNESS -> setupQuickPresets(false, listOf("开启" to "on", "关闭" to "off"))
                 actionType?.isVolumeAction == true -> setupQuickPresets(
                     true,
                     listOf("静音 0%" to "0", "30%" to "30", "50%" to "50", "80%" to "80", "100%" to "100"),
@@ -681,6 +785,15 @@ class EditorActivity : AppCompatActivity() {
         dialog.setOnShowListener {
             updateHints()
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val duration = if (durationBox.visibility != View.VISIBLE) 0L else {
+                    val value = durationEdit.text.toString().trim().ifEmpty { "0" }.toLongOrNull()
+                    val scale = listOf(1L, 60L, 3_600L).getOrElse(durationUnits.selectedItemPosition) { 1L }
+                    if (value == null || value !in 0..(MAX_SUSTAIN_SECONDS / scale)) {
+                        durationEdit.error = "持续时间须在 0 到 7 天之间"
+                        return@setOnClickListener
+                    }
+                    value * scale
+                }
                 val actionDelaySeconds = if (condition) 0L else {
                     val delayText = actionDelayEdit.text.toString().trim()
                     val delay = if (delayText.isEmpty()) 0L else delayText.toLongOrNull()
@@ -697,14 +810,21 @@ class EditorActivity : AppCompatActivity() {
                 }
                 if (conditionPicker?.selectedType == ConditionType.GEOFENCE) {
                     dialog.dismiss()
+                    geofenceSustain = duration
                     openGeofence(exitCondition, editIndex, groupChild)
                     return@setOnClickListener
                 }
                 if (condition) {
                     val type = conditionPicker!!.selectedType
+                    if (type == ConditionType.NOTIFICATION) {
+                        dialog.dismiss()
+                        editNotification(initial?.param) { onPicked(Condition(type, it), Unit) }
+                        return@setOnClickListener
+                    }
                     if (type.isAppCondition) {
                         if (!appEditor.validate()) return@setOnClickListener
-                        onPicked(Condition(type, appEditor.packageName(), appName = appEditor.appName()), Unit)
+                        onPicked(Condition(type, appEditor.packageName(), appName = appEditor.appName(),
+                            sustainSeconds = duration), Unit)
                         dialog.dismiss()
                         return@setOnClickListener
                     }
@@ -723,7 +843,25 @@ class EditorActivity : AppCompatActivity() {
                     val type = actionTypes[spinner.selectedItemPosition]
                     if (type == ActionType.IF_ELSE) {
                         dialog.dismiss()
-                        editBranch(initialAction?.branch, actionDelaySeconds, onPicked)
+                        editBranch(initialAction?.branch, actionDelaySeconds, onPicked = onPicked)
+                        return@setOnClickListener
+                    }
+                    if (type == ActionType.WAIT_UNTIL) {
+                        dialog.dismiss()
+                        editBranch(null, actionDelaySeconds, initialAction?.wait ?: WaitSpec(Condition(ConditionType.WIFI_CONNECTED), 30),
+                            onPicked = onPicked)
+                        return@setOnClickListener
+                    }
+                    if (type == ActionType.TASK_REFERENCE || type == ActionType.HTTP_REQUEST) {
+                        dialog.dismiss()
+                        if (type == ActionType.HTTP_REQUEST) editWebhook(initialAction, actionDelaySeconds, onPicked)
+                        else {
+                            val tasks = AppPrefs.loadTasks(this).filterNot { it.id == intent.getStringExtra(EXTRA_TASK) }
+                            if (tasks.isEmpty()) Toast.makeText(this, "请先到任务页创建任务", Toast.LENGTH_LONG).show()
+                            else MaterialAlertDialogBuilder(this).setTitle("选择任务").setItems(tasks.map { it.name }.toTypedArray()) { _, i ->
+                                onPicked(Unit, Action(type, tasks[i].id, appName = tasks[i].name, delaySeconds = actionDelaySeconds))
+                            }.setNegativeButton("取消", null).showResponsive()
+                        }
                         return@setOnClickListener
                     }
                     if (type == ActionType.PLAY_SOUND) {
@@ -757,7 +895,7 @@ class EditorActivity : AppCompatActivity() {
                     } else null
                 if (condition) {
                     val t = conditionPicker!!.selectedType
-                    if (t.paramHint != null && p == null) {
+                    if (t.paramHint != null && p == null && t !in setOf(ConditionType.MEDIA_STATE, ConditionType.HOTSPOT_CLIENTS)) {
                         paramLayout.error = "请填写${t.paramHint}"
                         paramEdit.requestFocus()
                         return@setOnClickListener
@@ -767,16 +905,30 @@ class EditorActivity : AppCompatActivity() {
                             if (p?.toIntOrNull() !in 0..100) "电量需为 0-100 的整数" else null
                         ConditionType.SCREEN_ON_FOR, ConditionType.SCREEN_OFF_FOR ->
                             if (p?.toLongOrNull()?.let { it in 0..(Long.MAX_VALUE / 60_000) } != true) "请输入有效的非负分钟数" else null
+                        ConditionType.MEDIA_STATE -> if ((p != null && !SignalKey.packageId.matches(p)) ||
+                            p2 !in setOf("playing", "paused", "stopped")) "请检查包名和播放状态" else null
+                        ConditionType.HOTSPOT_CLIENTS -> when (p2) {
+                            "any", "empty" -> null
+                            "at_least" -> if (p?.toIntOrNull() in 1..128) null else "数量需为 1 到 128"
+                            "connected", "disconnected" -> if (com.github.voxqon.xposed.autoflow.engine.normalizeDeviceKey(p) != null)
+                                null else "请输入设备 MAC 地址"
+                            else -> "请选择热点连接状态"
+                        }
                         else -> null
                     }
                     if (parameterError != null) {
                         paramLayout.error = parameterError
                         return@setOnClickListener
                     }
-                    onPicked(Condition(t, p, p2), Unit)
+                    val result = Condition(t, p, p2, sustainSeconds = duration)
+                    if (duration > 0 && !result.supportsSustain()) {
+                        durationEdit.error = "请先选择可持续观察的状态"
+                        return@setOnClickListener
+                    }
+                    onPicked(result, Unit)
                 } else {
                     val t = actionTypes[spinner.selectedItemPosition]
-                    if (t.paramHint != null && p == null && t != ActionType.BROADCAST) {
+                    if (t.paramHint != null && p == null && t !in setOf(ActionType.BROADCAST, ActionType.MEDIA_CONTROL, ActionType.KEEP_AWAKE)) {
                         paramLayout.error = "请填写${t.paramHint}"
                         paramEdit.requestFocus()
                         return@setOnClickListener
@@ -792,6 +944,20 @@ class EditorActivity : AppCompatActivity() {
                     }
                     if (t == ActionType.BROADCAST && p == null) {
                         paramLayout.error = "请填写广播 action"
+                        return@setOnClickListener
+                    }
+                    val valid = when (t) {
+                        ActionType.SCREEN_BRIGHTNESS -> p?.toIntOrNull() in 0..100
+                        ActionType.AUTO_BRIGHTNESS -> p in setOf("on", "off")
+                        ActionType.SCREEN_TIMEOUT -> p?.toLongOrNull()?.let { it in 15..86_400 } == true
+                        ActionType.KEEP_AWAKE -> (p == null && selectedRuleMode() == RuleMode.STATEFUL && !restoreAction) ||
+                            p?.toLongOrNull()?.let { it in 1..3_600 } == true
+                        ActionType.MEDIA_CONTROL -> (p == null || SignalKey.packageId.matches(p)) &&
+                            p2 in setOf("play", "pause", "toggle", "previous", "next", "stop")
+                        else -> true
+                    }
+                    if (!valid) {
+                        paramLayout.error = "请填写有效参数"
                         return@setOnClickListener
                     }
                     onPicked(Unit, Action(t, p, p2, delaySeconds = actionDelaySeconds))
@@ -926,13 +1092,20 @@ class EditorActivity : AppCompatActivity() {
     }
 
     private fun selectedRuleMode() = RuleMode.entries.getOrNull(spinnerRuleMode.selectedItemPosition) ?: RuleMode.ONE_SHOT
+    private fun selectedRecovery() = RecoveryPolicy.entries.getOrNull(
+        findViewById<Spinner>(R.id.spinnerRecovery).selectedItemPosition,
+    ) ?: RecoveryPolicy.RESTORE
 
     private fun updateRuleModeHint() {
         val mode = selectedRuleMode()
         val arbitration = findViewById<SwitchMaterial>(R.id.switchVolumeArbitration)
+        val global = findViewById<SwitchMaterial>(R.id.switchSettingArbitration)
+        global.visibility = if (mode == RuleMode.STATEFUL) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.spinnerRecovery).visibility =
+            if (global.visibility == View.VISIBLE && global.isChecked) View.VISIBLE else View.GONE
         arbitration.visibility = if (mode == RuleMode.STATEFUL) View.VISIBLE else View.GONE
         findViewById<View>(R.id.layoutRulePriority).visibility =
-            if (arbitration.visibility == View.VISIBLE && arbitration.isChecked) View.VISIBLE else View.GONE
+            if (mode == RuleMode.STATEFUL && (arbitration.isChecked || global.isChecked)) View.VISIBLE else View.GONE
         findViewById<TextView>(R.id.textRuleModeHint).text = when (mode) {
             RuleMode.ONE_SHOT -> "每次新满足触发条件时执行，完成后回到等待。已完成的设置更改会保留，不执行退出恢复。"
             RuleMode.STATEFUL -> if (exitConditions.isEmpty()) {
@@ -946,7 +1119,7 @@ class EditorActivity : AppCompatActivity() {
         findViewById<View>(R.id.cardExitConditions).visibility = if (showExit) View.VISIBLE else View.GONE
         findViewById<View>(R.id.cardRestoreActions).visibility = if (showRestore) View.VISIBLE else View.GONE
         findViewById<View>(R.id.cardOneShotExitNotice).visibility =
-            if (mode == RuleMode.ONE_SHOT && !showExit && !showRestore) View.VISIBLE else View.GONE
+            if (!taskMode && mode == RuleMode.ONE_SHOT && !showExit && !showRestore) View.VISIBLE else View.GONE
         updateAdvancedSummary()
     }
 
@@ -1142,25 +1315,193 @@ class EditorActivity : AppCompatActivity() {
         }
     }
 
+    private fun editNotification(initial: String?, onSave: (String) -> Unit) {
+        val previous = NotificationEditorSpec.parse(initial, "preview")
+        val content = featureForm()
+        val pkg = content.field("通知应用包名", previous?.filter?.packageName)
+        val channel = content.field("渠道 ID（可选）", previous?.filter?.channelId)
+        val title = content.field("标题筛选（可选）", previous?.filter?.title)
+        val body = content.field("正文筛选（可选）", previous?.filter?.body)
+        val match = content.choice("匹配方式", listOf("包含", "精确匹配", "正则"), previous?.filter?.operation?.ordinal ?: 0)
+        val lifecycle = Lifecycle.entries.mapIndexed { i, kind ->
+            android.widget.CheckBox(this).apply {
+                text = listOf("发布", "更新", "移除")[i]
+                isChecked = kind in (previous?.lifecycle ?: setOf(Lifecycle.POSTED))
+                content.addView(this)
+            } to kind
+        }
+        fun flag(text: String, checked: Boolean) = android.widget.CheckBox(this).apply {
+            this.text = text
+            isChecked = checked
+            content.addView(this)
+        }
+        val ignoreCase = flag("忽略大小写", previous?.filter?.ignoreCase ?: true)
+        val summaries = flag("也匹配通知组摘要", previous?.filter?.includeGroupSummary ?: false)
+        val dedupe = flag("忽略内容未变化的更新", previous?.filter?.suppressSameContentUpdates ?: true)
+        val sample = content.field("示例正文（仅本地试匹配）", "")
+        val status = TextView(this)
+        content.addView(status)
+        fun read(): NotificationEditorSpec? {
+            val name = pkg.text.toString().trim()
+            if (!SignalKey.packageId.matches(name)) { pkg.error = "请输入有效的应用包名"; return null }
+            val events = lifecycle.filter { it.first.isChecked }.map { it.second }.toSet()
+            if (events.isEmpty()) { status.text = "请至少选择一种通知事件"; return null }
+            val filter = NotificationFilter("preview", name, channel.optional(), title.optional(), body.optional(),
+                NotificationFilter.Operation.entries[match.selectedItemPosition], ignoreCase.isChecked,
+                summaries.isChecked, dedupe.isChecked)
+            val check = NotificationMatcher.validate(filter)
+            if (!check.valid) { status.text = check.reason; return null }
+            return NotificationEditorSpec(filter, events)
+        }
+        content.addView(MaterialButton(this).apply {
+            text = "本地试匹配"
+            setOnClickListener {
+                val spec = read() ?: return@setOnClickListener
+                val result = NotificationMatcher.compile(spec.filter).match(NotificationInput(
+                    spec.filter.packageName.orEmpty(), spec.filter.channelId, title.text.toString(),
+                    sample.text.toString(), "preview"), System.currentTimeMillis())
+                status.text = if (result == null) "该示例不匹配" else "该示例符合筛选"
+            }
+        })
+        content.addView(MaterialButton(this).apply {
+            text = "前往通知读取授权"
+            setOnClickListener { runCatching { startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } }
+        })
+        val dialog = MaterialAlertDialogBuilder(this).setTitle("通知内容筛选").setView(content.inScroll())
+            .setNegativeButton("取消", null).setPositiveButton("保存", null).showResponsive()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            read()?.let { onSave(it.encode()); dialog.dismiss() }
+        }
+    }
+
+    private fun editWebhook(initial: Action?, delay: Long, onPicked: (Any, Any) -> Unit) {
+        val credentials = WebhookCredentials(this)
+        val old = initial?.param?.let { runCatching { credentials.load(it) }.getOrNull() }
+        val form = featureForm()
+        val methods = listOf("GET", "POST", "PUT")
+        val method = form.choice("请求方法", methods, methods.indexOf(old?.method ?: "POST").coerceAtLeast(0))
+        val url = form.field("HTTPS URL（本地保存）", old?.address)
+        val headers = form.field("请求头 JSON 对象（可选）", old?.headers?.toString())
+        val body = form.field("JSON 请求体（字符串模板：{{ruleName}}、{{eventType}}、{{batteryPercent}}）", old?.body ?: "{}")
+        val timeout = form.field("超时秒数（1–15）", (old?.timeoutSeconds ?: 10).toString())
+        val retries = form.field("重试次数（GET / PUT，0–2）", (old?.retries ?: 0).toString())
+        val status = TextView(this).apply {
+            text = if (initial?.param != null && old == null) "缺少本地凭据，请重新绑定" else "地址、请求头与请求体仅保存在本机。"
+        }
+        form.addView(status)
+        var cancelTest: (() -> Unit)? = null
+        fun read(): WebhookRequest? = runCatching {
+            WebhookRequest(url.text.toString().trim(), methods[method.selectedItemPosition],
+                org.json.JSONObject(headers.text.toString().ifBlank { "{}" }), body.text.toString(),
+                timeout.text.toString().toInt(), retries.text.toString().toInt()).also { it.request("") }
+        }.onFailure { status.text = "无法构造请求，请检查 HTTPS 地址、请求头、JSON 格式和数值范围" }.getOrNull()
+        form.addView(MaterialButton(this).apply {
+            text = "Home Assistant Webhook 示例"
+            setOnClickListener {
+                method.setSelection(1)
+                url.setText("https://ha.example/api/webhook/替换为本机保存的Webhook密钥")
+                body.setText("""{"rule":"{{ruleName}}","mode":"home"}""")
+            }
+        })
+        form.addView(MaterialButton(this).apply {
+            text = "预览 / 测试请求"
+            setOnClickListener {
+                val spec = read() ?: return@setOnClickListener
+                val request = spec.request("")
+                MaterialAlertDialogBuilder(this@EditorActivity).setTitle("发送一次测试请求？")
+                    .setMessage("${spec.method} ${request.url.scheme}://${request.url.host}/…\n" +
+                        "${spec.headers.length()} 个请求头 · ${spec.timeoutSeconds} 秒超时。测试可能改变目标服务状态。")
+                    .setNegativeButton("取消", null).setPositiveButton("发送一次") { _, _ ->
+                        cancelTest?.invoke()
+                        status.text = "正在发送测试请求…"
+                        cancelTest = WebhookTransport().start(spec.copy(retries = 0),
+                            findViewById<EditText>(R.id.editRuleName).text.toString()) { _, message ->
+                            runOnUiThread { status.text = message }
+                        }
+                    }.showResponsive()
+            }
+        })
+        val dialog = MaterialAlertDialogBuilder(this).setTitle("HTTP 请求").setView(form.inScroll())
+            .setNegativeButton("取消", null).setPositiveButton("保存并配置分支", null).showResponsive()
+        dialog.setOnDismissListener { cancelTest?.invoke() }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val request = read() ?: return@setOnClickListener
+            runCatching { credentials.save(request) }.onSuccess { id ->
+                dialog.dismiss()
+                editBranch(null, delay, http = Action(ActionType.HTTP_REQUEST, id, delaySeconds = delay,
+                    resultBranch = initial?.resultBranch), onPicked = onPicked)
+            }.onFailure { status.text = "无法使用本机安全存储保存请求" }
+        }
+    }
+
+    private fun featureForm() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        val space = (16 * resources.displayMetrics.density).toInt()
+        setPadding(space, 0, space, space)
+    }
+    private fun LinearLayout.inScroll() = android.widget.ScrollView(this@EditorActivity).also { it.addView(this) }
+    private fun LinearLayout.field(label: String, value: String?) = EditText(this@EditorActivity).apply {
+        hint = label
+        contentDescription = label
+        minHeight = (48 * resources.displayMetrics.density).toInt()
+        setText(value)
+        this@field.addView(this)
+    }
+    private fun LinearLayout.choice(label: String, options: List<String>, selection: Int) =
+        Spinner(this@EditorActivity).apply {
+            contentDescription = label
+            minimumHeight = (48 * resources.displayMetrics.density).toInt()
+            adapter = ArrayAdapter(this@EditorActivity, R.layout.item_spinner_selected, options)
+                .apply { setDropDownViewResource(R.layout.item_spinner_dropdown) }
+            setSelection(selection)
+            this@choice.addView(this)
+        }
+    private fun EditText.optional() = text.toString().trim().takeIf { it.isNotEmpty() }
+
     private fun editBranch(
         initial: ActionBranch?,
         delay: Long,
+        wait: WaitSpec? = null,
+        http: Action? = null,
         onPicked: (Any, Any) -> Unit,
     ) {
-        var condition = initial?.condition
-        val yes = initial?.whenTrue.orEmpty().toMutableList()
-        val no = initial?.whenFalse.orEmpty().toMutableList()
-        val view = LayoutInflater.from(this).inflate(R.layout.dialog_action_branch, null, false)
+        var condition = wait?.condition ?: initial?.condition
+        val yes = (wait?.whenSatisfied ?: http?.resultBranch?.success ?: initial?.whenTrue).orEmpty().toMutableList()
+        val no = (wait?.whenTimeout ?: http?.resultBranch?.failure ?: initial?.whenFalse).orEmpty().toMutableList()
+        val view = LayoutInflater.from(this).inflate(R.layout.dialog_action_branch, null, false) as androidx.core.widget.NestedScrollView
         val conditionButton = view.findViewById<MaterialButton>(R.id.btnBranchCondition)
         val rowsTrue = view.findViewById<LinearLayout>(R.id.boxBranchTrue)
         val rowsFalse = view.findViewById<LinearLayout>(R.id.boxBranchFalse)
 
         conditionButton.text = condition?.let(::labelOf) ?: "选择要检查的当前状态"
         conditionButton.setOnClickListener {
-            pickType(true, initial = condition, branchCondition = true) { picked, _ ->
+            pickType(true, initial = condition, branchCondition = true, waitCondition = wait != null) { picked, _ ->
                 condition = picked as Condition
                 conditionButton.text = labelOf(picked)
             }
+        }
+        val timeout = EditText(this).apply {
+            hint = "最多等待（秒）"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(wait?.timeoutSeconds?.toString())
+        }
+        val policies = Spinner(this).apply {
+            adapter = ArrayAdapter(this@EditorActivity, R.layout.item_spinner_selected, WaitTimeout.entries.map { it.label })
+            setSelection(wait?.onTimeout?.ordinal ?: 0)
+            contentDescription = "超时策略"
+        }
+        if (wait != null) {
+            val box = view.getChildAt(0) as LinearLayout
+            box.addView(timeout, 2)
+            box.addView(policies, 3)
+            view.findViewById<TextView>(R.id.textBranchTrueLabel).text = "满足后"
+            view.findViewById<TextView>(R.id.textBranchFalseLabel).text = "超时后（选择执行超时分支时）"
+        }
+        if (http != null) {
+            conditionButton.visibility = View.GONE
+            view.findViewById<View>(R.id.textBranchConditionLabel).visibility = View.GONE
+            view.findViewById<TextView>(R.id.textBranchTrueLabel).text = "请求成功（2xx）"
+            view.findViewById<TextView>(R.id.textBranchFalseLabel).text = "请求失败"
         }
 
         fun renderList(rows: LinearLayout, items: MutableList<Action>) {
@@ -1197,13 +1538,31 @@ class EditorActivity : AppCompatActivity() {
         renderList(rowsFalse, no)
 
         val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle("如果／否则")
+            .setTitle(if (wait != null) "等待直到" else if (http != null) "HTTP 请求结果" else "如果／否则")
             .setView(view)
             .setNegativeButton("取消", null)
             .setPositiveButton("保存分支", null)
             .showResponsive()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val selected = condition
+            if (http != null) {
+                onPicked(Unit, http.copy(resultBranch = ActionResultBranch(yes.toList(), no.toList())))
+                dialog.dismiss()
+                return@setOnClickListener
+            }
+            if (wait != null) {
+                val seconds = timeout.text.toString().toLongOrNull()
+                val strategy = WaitTimeout.entries[policies.selectedItemPosition.coerceAtLeast(0)]
+                val spec = if (selected != null && seconds != null)
+                    WaitSpec(selected, seconds, yes.toList(), strategy, no.toList()) else null
+                if (spec?.isValid() != true || (strategy == WaitTimeout.FALLBACK && no.isEmpty())) {
+                    timeout.error = "请选择可观察的状态，填写 1–$MAX_WAIT_SECONDS 秒及超时动作"
+                    return@setOnClickListener
+                }
+                onPicked(Unit, Action(ActionType.WAIT_UNTIL, delaySeconds = delay, wait = spec))
+                dialog.dismiss()
+                return@setOnClickListener
+            }
             if (selected == null || (yes.isEmpty() && no.isEmpty())) {
                 Toast.makeText(this, "请选择条件并添加至少一个分支动作", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
@@ -1233,6 +1592,23 @@ class EditorActivity : AppCompatActivity() {
     // ------------------------------------------------------------- saving
 
     private fun save() {
+        if (taskMode) {
+            val name = findViewById<EditText>(R.id.editRuleName)
+            val label = name.text.toString().trim()
+            if (label.isBlank() || label.length > 100 || actions.isEmpty()) {
+                name.error = "请填写任务名称（最多 100 字）并添加动作"
+                name.requestFocus()
+                return
+            }
+            val id = intent.getStringExtra(EXTRA_TASK)?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            val task = AutomationTask(id, label, actions.toList(), System.currentTimeMillis())
+            runCatching { AppPrefs.editTasks(this) { list ->
+                val index = list.indexOfFirst { it.id == id }
+                if (index < 0) list.add(task) else list[index] = task
+            } }.onFailure { Toast.makeText(this, it.message ?: "无法保存任务", Toast.LENGTH_LONG).show() }
+                .onSuccess { finish() }
+            return
+        }
         val mode = selectedRuleMode()
         if (mode == RuleMode.ONE_SHOT && (exitConditions.isNotEmpty() || restoreActions.isNotEmpty())) {
             MaterialAlertDialogBuilder(this).setTitle("一次性规则不使用退出设置")
@@ -1308,9 +1684,10 @@ class EditorActivity : AppCompatActivity() {
             return
         }
         val arbitration = mode == RuleMode.STATEFUL && findViewById<SwitchMaterial>(R.id.switchVolumeArbitration).isChecked
+        val settingArbitration = mode == RuleMode.STATEFUL && findViewById<SwitchMaterial>(R.id.switchSettingArbitration).isChecked
         val priorityInput = findViewById<EditText>(R.id.editRulePriority)
-        val priority = if (arbitration) priorityInput.text.toString().trim().ifEmpty { "0" }.toIntOrNull() else 0
-        if (priority == null || priority !in -MAX_RULE_PRIORITY..MAX_RULE_PRIORITY) {
+        val priority = if (arbitration || settingArbitration) priorityInput.text.toString().trim().ifEmpty { "0" }.toIntOrNull() else 0
+        if (priority == null || priority !in (if (settingArbitration) 0 else -MAX_RULE_PRIORITY)..MAX_RULE_PRIORITY) {
             advancedExpanded = true
             applyAdvancedVisibility()
             findViewById<TextInputLayout>(R.id.layoutRulePriority).error = "请输入 −$MAX_RULE_PRIORITY 到 $MAX_RULE_PRIORITY"
@@ -1340,6 +1717,8 @@ class EditorActivity : AppCompatActivity() {
             group = selectedGroup,
             timerCatchUpMinutes = catchUp,
             volumeArbitration = arbitration,
+            settingArbitration = settingArbitration,
+            recoveryPolicy = selectedRecovery(),
             priority = priority,
         )
         val conflicts = RuleConflicts.find(rule, list)
@@ -1374,6 +1753,7 @@ class EditorActivity : AppCompatActivity() {
         private const val WEEKDAY_MASK = 0b0011111
         private const val WEEKEND_MASK = 0b1100000
         private const val EXTRA_ID = "rule_id"
+        internal const val EXTRA_TASK = "task_id"
         private const val EXTRA_TEMPLATE = "rule_template"
         private const val STATE_DRAFT = "rule_draft"
         private const val STATE_INITIAL_SNAPSHOT = "initial_snapshot"

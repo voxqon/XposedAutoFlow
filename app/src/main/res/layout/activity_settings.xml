@@ -111,6 +111,20 @@
                             app:icon="@drawable/ic_settings_gear"
                             app:iconGravity="textStart" />
 
+                        <TextView
+                            android:id="@+id/textNotificationAccess"
+                            style="@style/Widget.AutoTaskLite.SectionHint"
+                            android:layout_marginTop="8dp"
+                            android:text="读取其他应用通知：未授权" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnNotificationAccess"
+                            style="@style/Widget.AutoTaskLite.Button.Outlined"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
+                            android:text="管理通知访问" />
+
                         <View
                             android:layout_width="match_parent"
                             android:layout_height="1dp"

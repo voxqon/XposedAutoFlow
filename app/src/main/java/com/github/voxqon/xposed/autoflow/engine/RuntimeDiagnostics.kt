@@ -17,6 +17,8 @@ internal object RuntimeDiagnostics {
     // Keep that behavior for existing rules, but never present those defaults as measurements.
     fun condition(c: Condition, event: Event, state: StateStore, seen: Set<String>, now: Long, wall: Long): Boolean? {
         val known = when (c.type) {
+            ConditionType.NOTIFICATION -> return if (ConditionEvaluator.freshFor(c, event)) true else null
+            ConditionType.MEDIA_STATE, ConditionType.HOTSPOT_CLIENTS -> return ConditionEvaluator.extendedState(c, state, now)
             ConditionType.GROUP -> return any(c.children.map { condition(it, event, state, seen, now, wall) })
             ConditionType.APP_FOREGROUND, ConditionType.APP_NOT_FOREGROUND -> state.foregroundPkg != null
             ConditionType.APP_LEFT, ConditionType.APP_COLD_START, ConditionType.APP_KILLED ->

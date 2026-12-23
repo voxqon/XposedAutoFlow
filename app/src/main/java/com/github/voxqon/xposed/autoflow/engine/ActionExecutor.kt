@@ -20,6 +20,7 @@ import com.github.voxqon.xposed.autoflow.model.ExecutionStep
 import com.github.voxqon.xposed.autoflow.model.Rule
 import com.github.voxqon.xposed.autoflow.model.MAX_ACTION_DELAY_SECONDS
 import com.github.voxqon.xposed.autoflow.model.SoundSpec
+import com.github.voxqon.xposed.autoflow.model.WaitTimeout
 import com.github.voxqon.xposed.autoflow.store.RuleStore
 import com.github.voxqon.xposed.autoflow.util.Reflect
 import com.github.voxqon.xposed.autoflow.util.XLog
@@ -45,6 +46,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * 退出恢复时优先写回原值，否则按 on/off 反转；恢复失败的快照保留并重试。
  */
 class ActionExecutor(private val contextProvider: () -> Context?) {
+    internal fun systemContext() = contextProvider()
 
     private companion object {
         const val SHELL_TIMEOUT_MS = 10_000L
@@ -58,15 +60,41 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
     /** ruleId -> 已捕获原值列表，用于退出恢复。 */
     private val captured = HashMap<String, MutableList<Captured>>()
     private val pendingRuns = ConcurrentHashMap<String, () -> Unit>()
+    private data class ConditionWait(val deadline: Long, val recheck: () -> Unit)
+    private val conditionWaits = ConcurrentHashMap<String, ConditionWait>()
+    internal fun waitRemaining(ruleId: String): Long? = conditionWaits[ruleId]?.let {
+        (it.deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0)
+    }
+    internal fun notifyConditionWaits() = conditionWaits.values.toList().forEach { it.recheck() }
+    internal fun cancelConditionWait(ruleId: String): Boolean {
+        if (ruleId !in conditionWaits.keys) return false
+        cancelPending(ruleId)
+        return true
+    }
     private val volumeArbitrator = VolumeArbitrator(contextProvider)
-    internal fun updateRuleOrder(rules: List<Rule>) = volumeArbitrator.updateOrder(rules)
-    internal fun enableVolumeJournal(directory: File) = volumeArbitrator.useJournal(directory)
+    private val settingArbitrator = SettingArbitrator()
+    internal fun updateRuleOrder(rules: List<Rule>) {
+        volumeArbitrator.updateOrder(rules)
+        delayedActions.post { settingArbitrator.updateOrder(rules) }
+    }
+    internal fun enableVolumeJournal(directory: File) {
+        volumeArbitrator.useJournal(directory)
+        delayedActions.post { runCatching { settingArbitrator.useJournal(directory) } }
+    }
+    private val settingRetryQueued = java.util.concurrent.atomic.AtomicBoolean(false)
+    internal fun retrySettingRecovery() {
+        if (settingRetryQueued.compareAndSet(false, true)) delayedActions.post {
+            try { reportSettingRecovery("恢复重试", settingArbitrator.retryPending(::readSetting, ::writeSetting)) }
+            finally { settingRetryQueued.set(false) }
+        }
+    }
     internal fun isPending(ruleId: String) = pendingRuns.containsKey(ruleId)
 
     data class Captured(val action: Action, val original: String?)
 
     private fun Action.logName(): String {
-        val parameters = listOfNotNull(appName ?: param, param2).joinToString(" / ")
+        val parameters = if (type in setOf(ActionType.HTTP_REQUEST, ActionType.TASK_REFERENCE)) ""
+            else listOfNotNull(appName ?: param, param2).joinToString(" / ")
         val name = if (parameters.isBlank()) type.label else "${type.label}：$parameters"
         return if (delaySeconds > 0) "$name（延迟 $delaySeconds 秒）" else name
     }
@@ -82,6 +110,7 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
         capture: Boolean, restoreCaptured: Boolean = false,
         actionHandler: Handler? = null, awaitResults: Boolean = false,
         branchState: (com.github.voxqon.xposed.autoflow.model.Condition) -> Boolean? = { null },
+        eventType: String? = null, batteryPercent: Int? = null,
         onDispatched: () -> Unit = {}) {
         pendingRuns.remove(rule.id)?.invoke()
         val started = android.os.SystemClock.elapsedRealtime()
@@ -96,13 +125,17 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
         val queue = actions.toMutableList()
         val steps = actions.map { ExecutionStep(it.logName(), ExecutionStatus.SUBMITTED, "等待执行") }
             .toMutableList()
-        if (restoreCaptured && rule.volumeArbitration) steps.addAll(volumeArbitrator.release(rule))
+        if (restoreCaptured && rule.volumeArbitration && !rule.settingArbitration) {
+            steps.addAll(volumeArbitrator.release(rule))
+        }
         var ready = false
         var dispatched = false
         var notified = false
         var cancelled = false
         var callback: Runnable? = null
         var scheduler: Handler? = null
+        var cancelAppWork: (() -> Unit)? = null
+        var finishingRestore = false
         lateinit var cancelRun: () -> Unit
         fun publish() {
             if (!ready) return
@@ -129,6 +162,9 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
                 cancelled = true
                 callback?.let { scheduler?.removeCallbacks(it) }
                 callback = null
+                conditionWaits.remove(rule.id)
+                cancelAppWork?.invoke()
+                cancelAppWork = null
                 steps.indices.filter { steps[it].status == ExecutionStatus.SUBMITTED }.forEach {
                     steps[it] = steps[it].copy(status = ExecutionStatus.SKIPPED, detail = "执行已取消")
                 }
@@ -183,7 +219,123 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
                         publish()
                         return
                     }
-                    if (action.type == ActionType.IF_ELSE) {
+                    val global = rule.settingArbitration && rule.mode == com.github.voxqon.xposed.autoflow.model.RuleMode.STATEFUL &&
+                        settingKey(action.type) != null
+                    if (global || action.type in setOf(ActionType.HOTSPOT, ActionType.SHELL)) {
+                        val step = index++
+                        val resultHandler = actionHandler ?: delayedActions
+                        steps[step] = ExecutionStep(action.logName(), ExecutionStatus.SUBMITTED, "等待系统确认")
+                        delayedActions.post {
+                            val active = synchronized(lock) { !cancelled }
+                            if (!active) return@post
+                            val outcome = runCatching {
+                                if (global && restoreCaptured) ExecutionStep(action.logName(), ExecutionStatus.SKIPPED,
+                                    "由全局设置仲裁接管或恢复")
+                                else if (global) applyArbitration(rule, action)
+                                else executeOne(rule.id, action, capture, rule.name) { status, message ->
+                                    update(step, ExecutionStep(action.logName(), status, message))
+                                }
+                            }.getOrElse {
+                                ExecutionStep(action.logName(), ExecutionStatus.FAILED,
+                                    if (it is SecurityException) "权限不足" else it.message ?: "系统未确认操作")
+                            }
+                            resultHandler.post { update(step, outcome); continueRun() }
+                        }
+                        publish()
+                        return
+                    } else if (action.type == ActionType.HTTP_REQUEST || action.type == ActionType.MEDIA_CONTROL) {
+                        val step = index++
+                        val appHandler = actionHandler ?: delayedActions
+                        steps[step] = ExecutionStep(action.logName(), ExecutionStatus.SUBMITTED, "等待应用服务")
+                        cancelAppWork = AppActionBridge.start(contextProvider(), appHandler, rule, action, eventType, batteryPercent) { ok, reason ->
+                            synchronized(lock) {
+                                if (!cancelled) {
+                                    cancelAppWork = null
+                                    steps[step] = ExecutionStep(action.logName(), when {
+                                        !ok -> ExecutionStatus.FAILED
+                                        action.type == ActionType.MEDIA_CONTROL -> ExecutionStatus.SUBMITTED
+                                        else -> ExecutionStatus.SUCCESS
+                                    }, reason)
+                                    action.resultBranch?.let {
+                                        val branch = if (ok) it.success else it.failure
+                                        queue.addAll(index, branch)
+                                        steps.addAll(index, branch.map { next ->
+                                            ExecutionStep(next.logName(), ExecutionStatus.SUBMITTED, "等待执行")
+                                        })
+                                    }
+                                    continueRun()
+                                }
+                            }
+                        }
+                        publish()
+                        return
+                    } else if (action.type == ActionType.WAIT_UNTIL) {
+                        val spec = action.wait
+                        if (spec == null || !spec.isValid()) {
+                            steps[index] = ExecutionStep(action.logName(), ExecutionStatus.FAILED, "等待参数无效")
+                            index++
+                            skipDelay = false
+                            continue
+                        }
+                        val waitIndex = index++
+                        val clock = android.os.SystemClock::elapsedRealtime
+                        val waitDeadline = clock() + spec.timeoutSeconds * 1_000L
+                        val waitHandler = actionHandler ?: delayedActions
+                        var completed = false
+                        lateinit var check: Runnable
+                        fun finishWait(success: Boolean) {
+                            completed = true
+                            waitHandler.removeCallbacks(check)
+                            conditionWaits.remove(rule.id)
+                            callback = null
+                            steps[waitIndex] = ExecutionStep(action.logName(),
+                                if (success) ExecutionStatus.SUCCESS else if (spec.onTimeout == WaitTimeout.STOP)
+                                    ExecutionStatus.FAILED else ExecutionStatus.SKIPPED,
+                                if (success) "条件满足" else spec.onTimeout.label)
+                            val next = when {
+                                success -> spec.whenSatisfied
+                                spec.onTimeout == WaitTimeout.FALLBACK -> spec.whenTimeout
+                                else -> emptyList()
+                            }
+                            if (!success && spec.onTimeout == WaitTimeout.STOP) {
+                                for (i in index until queue.size) steps[i] =
+                                    steps[i].copy(status = ExecutionStatus.SKIPPED, detail = "等待超时，已停止")
+                                index = queue.size
+                            }
+                            queue.addAll(index, next)
+                            steps.addAll(index, next.map { ExecutionStep(it.logName(), ExecutionStatus.SUBMITTED, "等待执行") })
+                        }
+                        check = Runnable {
+                            synchronized(lock) recheck@{
+                                if (completed || cancelled) return@recheck
+                                val now = clock()
+                                val success = now <= waitDeadline && branchState(spec.condition) == true
+                                if (!success && now < waitDeadline) return@recheck
+                                finishWait(success)
+                                continueRun()
+                            }
+                        }
+                        if (branchState(spec.condition) == true) {
+                            finishWait(true)
+                        } else {
+                            scheduler = waitHandler
+                            callback = check
+                            conditionWaits[rule.id] = ConditionWait(waitDeadline) {
+                                if (android.os.Looper.myLooper() == waitHandler.looper) check.run()
+                                else waitHandler.post(check)
+                            }
+                            steps[waitIndex] = steps[waitIndex].copy(
+                                detail = "等待 ${spec.condition.type.label}，最多 ${spec.timeoutSeconds} 秒")
+                            waitHandler.postDelayed(check, spec.timeoutSeconds * 1_000L)
+                            publish()
+                            return
+                        }
+                    } else if (action.type == ActionType.TASK_REFERENCE && action.param == null && action.resultBranch != null) {
+                        val selected = action.resultBranch.success
+                        steps[index++] = ExecutionStep(action.logName(), ExecutionStatus.SUCCESS, "执行任务快照")
+                        queue.addAll(index, selected)
+                        steps.addAll(index, selected.map { ExecutionStep(it.logName(), ExecutionStatus.SUBMITTED, "等待执行") })
+                    } else if (action.type == ActionType.IF_ELSE) {
                         val branch = action.branch
                         val state = branch?.condition
                             ?.takeIf { com.github.voxqon.xposed.autoflow.model.ActionBranch.validCondition(it) }
@@ -209,7 +361,33 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
                     }
                     skipDelay = false
                 }
-                if (restoreCaptured) steps.addAll(restoreAll(rule.id))
+                if (restoreCaptured && !finishingRestore) {
+                    finishingRestore = true
+                    if (!rule.settingArbitration && synchronized(captured) {
+                        captured[rule.id]?.none { it.action.type == ActionType.HOTSPOT } != false
+                    }) {
+                        steps.addAll(restoreAll(rule.id))
+                        dispatched = true
+                        onDispatched()
+                        publish()
+                        return
+                    }
+                    val resultHandler = actionHandler ?: delayedActions
+                    delayedActions.post {
+                        val released = if (rule.settingArbitration) settingArbitrator.release(rule, ::readSetting, ::writeSetting)
+                            .map(::arbitrationStep) else emptyList()
+                        val restored = restoreAll(rule.id)
+                        resultHandler.post {
+                            synchronized(lock) {
+                                if (!cancelled) {
+                                    steps.addAll(released + restored)
+                                    continueRun()
+                                }
+                            }
+                        }
+                    }
+                    return
+                }
                 dispatched = true
                 onDispatched()
                 publish()
@@ -228,6 +406,7 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
         ConnectionActions.cancelRule("exit:$ruleId")
         SoundActions.cancelRule(ruleId)
         SoundActions.cancelRule("exit:$ruleId")
+        ScreenSettings.releaseAwakeLease(ruleId)
         NotificationHelper.cancel(contextProvider(), ruleId)
     }
 
@@ -241,16 +420,21 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
         }
     }
 
-    fun restoreAll(ruleId: String): List<ExecutionStep> {
-        ConnectionActions.cancelRule(ruleId)
-        SoundActions.cancelRule(ruleId)
+    fun restoreAll(ruleId: String, screenOnly: Boolean = false): List<ExecutionStep> {
+        if (!screenOnly) {
+            ConnectionActions.cancelRule(ruleId)
+            SoundActions.cancelRule(ruleId)
+        }
+        ScreenSettings.releaseAwakeLease(ruleId)
         val list = synchronized(captured) { captured[ruleId]?.toList() }
         if (list.isNullOrEmpty()) {
+            if (screenOnly) return emptyList()
             // 进程重启后内存恢复态丢失：读取持久化快照兜底
             return restoreFromPersisted(ruleId)
         }
         val results = mutableListOf<ExecutionStep>()
         val failed = list.asReversed().filterNot { c ->
+            if (screenOnly && c.action.type !in screenSettings) return@filterNot false
             val ok = runCatching { applyRestore(c) }
                 .onFailure { XLog.e("restore ${c.action.type.code} failed (degraded)", it) }
                 .getOrDefault(false)
@@ -270,6 +454,9 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
 
     /** Restore snapshots left by an interrupted system_server process. */
     fun restorePersistedAll() {
+        delayedActions.post {
+            reportSettingRecovery("重启恢复", settingArbitrator.recover(::readSetting, ::writeSetting))
+        }
         val volumeSteps = volumeArbitrator.recover()
         if (volumeSteps.isNotEmpty()) ExecutionLogBridge.record(contextProvider(),
             ExecutionLog(ruleId = "volume-arbitration", ruleName = "音量仲裁", phase = "重启恢复",
@@ -281,6 +468,12 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
                 phase = "重启恢复", reason = "恢复系统进程重启前的设置",
                 durationMs = android.os.SystemClock.elapsedRealtime() - start, steps = results))
         }
+    }
+
+    private fun reportSettingRecovery(phase: String, results: List<SettingArbitrator.Result>) {
+        if (results.isNotEmpty()) ExecutionLogBridge.record(contextProvider(),
+            ExecutionLog(ruleId = "setting-arbitration", ruleName = "全局设置仲裁", phase = phase,
+                reason = "检查待恢复的系统设置", steps = results.map(::arbitrationStep)))
     }
 
     /** 从 /data/system/autotasklite/restore_<id>.json 恢复（仅 system_server 可写处）。 */
@@ -316,6 +509,33 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
         ruleName: String = ruleId,
         onComplete: (ExecutionStatus, String) -> Unit): ExecutionStep {
         val ctx = contextProvider()
+        if (a.type in screenSettings || a.type in setOf(ActionType.KEEP_AWAKE, ActionType.RESTORE_SCREEN)) {
+            if (ctx == null) return ExecutionStep(a.logName(), ExecutionStatus.FAILED, "系统服务尚未就绪")
+            if (a.type == ActionType.RESTORE_SCREEN) {
+                val results = restoreAll(ruleId, screenOnly = true)
+                return ExecutionStep(a.logName(),
+                    if (results.any { it.status == ExecutionStatus.FAILED }) ExecutionStatus.FAILED else ExecutionStatus.SUCCESS,
+                    if (results.isEmpty()) "没有捕获的屏幕设置，已释放常亮" else results.joinToString("；") { it.detail.orEmpty() })
+            }
+            if (restore) captureOriginal(ruleId, a, ctx)
+            val result = when (a.type) {
+                ActionType.SCREEN_BRIGHTNESS -> ScreenSettings.setBrightnessPercent(ctx, requireNotNull(a.param?.toIntOrNull()))
+                ActionType.AUTO_BRIGHTNESS -> ScreenSettings.setAutomaticBrightness(ctx, when (a.param) {
+                    "on" -> true
+                    "off" -> false
+                    else -> error("请选择开启或关闭自动亮度")
+                })
+                ActionType.SCREEN_TIMEOUT -> ScreenSettings.setScreenOffTimeout(ctx,
+                    requireNotNull(a.param?.toLongOrNull()?.takeIf { it in 15L..86_400L }) * 1_000)
+                ActionType.KEEP_AWAKE -> {
+                    val duration = if (restore && a.param == null) ScreenSettings.MAX_AWAKE_LEASE_MS
+                        else requireNotNull(a.param?.toLongOrNull()?.takeIf { it in 1L..3_600L }) * 1_000
+                    ScreenSettings.acquireAwakeLease(ctx, ruleId, duration)
+                }
+                else -> error("不支持的屏幕动作")
+            }
+            return ExecutionStep(a.logName(), if (result.applied) ExecutionStatus.SUCCESS else ExecutionStatus.FAILED, result.detail)
+        }
         if (a.type.highRisk && !RuleStore.shellAllowed()) {
             XLog.w("SHELL action blocked: allow_shell=false (高风险动作默认关闭)")
             return ExecutionStep(a.logName(), ExecutionStatus.SKIPPED, "Shell 高权限动作开关未开启")
@@ -378,7 +598,9 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
             ActionType.VIBRATE -> vibrate(ctx, a.param)
             ActionType.MEDIA_VOLUME, ActionType.ALARM_VOLUME, ActionType.RING_VOLUME,
             ActionType.CUSTOM_NOTIFICATION -> error("Action already handled")
-            ActionType.IF_ELSE -> false
+            ActionType.IF_ELSE, ActionType.WAIT_UNTIL, ActionType.TASK_REFERENCE, ActionType.HTTP_REQUEST,
+            ActionType.MEDIA_CONTROL, ActionType.KEEP_AWAKE, ActionType.RESTORE_SCREEN,
+            ActionType.SCREEN_BRIGHTNESS, ActionType.AUTO_BRIGHTNESS, ActionType.SCREEN_TIMEOUT -> false
         }
         return ExecutionStep(a.logName(), if (ok) ExecutionStatus.SUCCESS else ExecutionStatus.FAILED,
             if (!ok) "执行失败或系统不支持，请检查参数、权限及系统日志"
@@ -394,6 +616,12 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
     private fun captureOriginal(ruleId: String, a: Action, ctx: Context?) {
         if (ctx == null) return
         val original: String? = when (a.type) {
+            ActionType.SCREEN_BRIGHTNESS, ActionType.AUTO_BRIGHTNESS -> {
+                val mode = readSystemInt(ctx, "screen_brightness_mode")
+                val raw = readSystemInt(ctx, "screen_brightness")
+                if (mode in 0..1 && raw >= 0) "$mode:$raw" else null
+            }
+            ActionType.SCREEN_TIMEOUT -> ScreenSettings.read(ctx).screenOffTimeoutMs?.toString()
             ActionType.LOCATION -> readSecureInt(ctx, "location_mode").takeIf { it >= 0 }?.toString()
             ActionType.WIFI -> stateWifiOn(ctx)?.let { if (it) "1" else "0" }
             ActionType.HOTSPOT -> stateHotspotOn(ctx)?.toString()
@@ -427,6 +655,17 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
         val a = c.action
         val orig = c.original
         return when (a.type) {
+            ActionType.SCREEN_BRIGHTNESS, ActionType.AUTO_BRIGHTNESS -> {
+                val original = orig?.split(':') ?: return false
+                val mode = original.firstOrNull()?.toIntOrNull()?.takeIf { it in 0..1 } ?: return false
+                val raw = original.getOrNull(1)?.toIntOrNull() ?: return false
+                writeSystemInt(ctx, "screen_brightness", raw) &&
+                    writeSystemInt(ctx, "screen_brightness_mode", mode) &&
+                    readSystemInt(ctx, "screen_brightness_mode") == mode && readSystemInt(ctx, "screen_brightness") == raw
+            }
+            ActionType.SCREEN_TIMEOUT -> orig?.toLongOrNull()?.let {
+                ScreenSettings.setScreenOffTimeout(ctx, it).applied
+            } ?: false
             ActionType.LOCATION -> {
                 val v = orig?.toIntOrNull()
                     ?: invertCurrent(a, readSecureInt(ctx, "location_mode"), enabledVal = 3, disabledVal = 0)
@@ -482,6 +721,107 @@ class ActionExecutor(private val contextProvider: () -> Context?) {
             else -> true
         }
     }
+
+    private val screenSettings = setOf(ActionType.SCREEN_BRIGHTNESS, ActionType.AUTO_BRIGHTNESS, ActionType.SCREEN_TIMEOUT)
+
+    private fun settingKey(type: ActionType): String? = when (type) {
+        ActionType.SCREEN_BRIGHTNESS, ActionType.AUTO_BRIGHTNESS -> ActionType.SCREEN_BRIGHTNESS.code
+        ActionType.LOCATION, ActionType.WIFI, ActionType.BLUETOOTH, ActionType.DND, ActionType.ROTATION_LOCK,
+        ActionType.HOTSPOT, ActionType.SCREEN_TIMEOUT, ActionType.MEDIA_VOLUME, ActionType.ALARM_VOLUME,
+        ActionType.RING_VOLUME -> type.code
+        else -> null
+    }
+
+    private fun readSetting(key: String): String? {
+        val ctx = contextProvider() ?: return null
+        val type = ActionType.fromCode(key) ?: return null
+        if (type.isVolumeAction) return VolumeSetting(ctx, type).read().toString()
+        fun observed(v: Int) = v.takeIf { it >= 0 }?.toString()
+        return when (type) {
+            ActionType.LOCATION -> observed(readSecureInt(ctx, "location_mode"))
+            ActionType.WIFI -> stateWifiOn(ctx)?.toString()
+            ActionType.BLUETOOTH -> stateBtOn()?.toString()
+            ActionType.HOTSPOT -> stateHotspotOn(ctx)?.toString()
+            ActionType.DND -> observed(readGlobalInt(ctx, "zen_mode"))
+            ActionType.ROTATION_LOCK -> {
+                val mode = observed(readSystemInt(ctx, "accelerometer_rotation")) ?: return null
+                val rotation = observed(readSystemInt(ctx, "user_rotation")) ?: return null
+                "$mode:$rotation"
+            }
+            ActionType.SCREEN_BRIGHTNESS -> {
+                val mode = observed(readSystemInt(ctx, "screen_brightness_mode")) ?: return null
+                val raw = observed(readSystemInt(ctx, "screen_brightness")) ?: return null
+                "$mode:$raw"
+            }
+            ActionType.SCREEN_TIMEOUT -> ScreenSettings.read(ctx).screenOffTimeoutMs?.toString()
+            else -> null
+        }
+    }
+
+    private fun writeSetting(key: String, new: String): Boolean {
+        val ctx = contextProvider() ?: return false
+        val type = ActionType.fromCode(key) ?: return false
+        if (type.isVolumeAction) {
+            VolumeSetting(ctx, type).write(new.toIntOrNull() ?: return false)
+            return true
+        }
+        return when (type) {
+            ActionType.LOCATION -> writeSecureInt(ctx, "location_mode", new.toIntOrNull() ?: return false)
+            ActionType.WIFI -> setWifi(ctx, new.toBooleanStrictOrNull())
+            ActionType.BLUETOOTH -> setBt(ctx, new.toBooleanStrictOrNull())
+            ActionType.HOTSPOT -> new.toBooleanStrictOrNull()?.let { setHotspot(ctx, it) } ?: false
+            ActionType.DND -> writeGlobalInt(ctx, "zen_mode", new.toIntOrNull() ?: return false)
+            ActionType.ROTATION_LOCK, ActionType.SCREEN_BRIGHTNESS, ActionType.SCREEN_TIMEOUT ->
+                applyRestore(Captured(Action(type), new))
+            else -> false
+        }
+    }
+
+    private fun applyArbitration(rule: Rule, action: Action): ExecutionStep {
+        val key = requireNotNull(settingKey(action.type))
+        val ctx = contextProvider() ?: error("系统服务尚未就绪")
+        val previous = readSetting(key) ?: error("无法读取当前设置")
+        val target = when (action.type) {
+            ActionType.LOCATION, ActionType.DND -> {
+                val enabled = requireNotNull(ToggleResolver.resolve(action.param) { (previous.toIntOrNull() ?: 0) > 0 })
+                (if (!enabled) 0 else if (action.type == ActionType.LOCATION) 3 else 1).toString()
+            }
+            ActionType.ROTATION_LOCK -> {
+                val mode = when (action.param) {
+                    "lock" -> "0"
+                    "unlock" -> "1"
+                    "toggle", null -> if (previous.substringBefore(':') == "0") "1" else "0"
+                    else -> error("方向锁定参数无效")
+                }
+                val rotation = if (mode == "0") {
+                    @Suppress("DEPRECATION")
+                    ctx.getSystemService(android.view.WindowManager::class.java)?.defaultDisplay?.rotation
+                        ?: error("无法读取当前屏幕方向")
+                } else previous.substringAfter(':').toInt()
+                "$mode:$rotation"
+            }
+            ActionType.SCREEN_BRIGHTNESS -> "0:${ScreenSettings.toRaw(requireNotNull(action.param?.toIntOrNull()?.takeIf { it in 0..100 }))}"
+            ActionType.AUTO_BRIGHTNESS -> when (action.param) {
+                "on" -> "1:${previous.substringAfter(':')}"
+                "off" -> "0:${previous.substringAfter(':')}"
+                else -> error("自动亮度参数无效")
+            }
+            ActionType.SCREEN_TIMEOUT -> (requireNotNull(action.param?.toLongOrNull()?.takeIf { it in 15..86_400 }) * 1_000).toString()
+            else -> if (action.type.isVolumeAction) {
+                VolumeSetting(ctx, action.type).index(requireNotNull(action.param?.toIntOrNull()?.takeIf { it in 0..100 })).toString()
+            } else requireNotNull(ToggleResolver.resolve(action.param) { previous.toBooleanStrictOrNull() }).toString()
+        }
+        return arbitrationStep(settingArbitrator.apply(rule, key, target, { readSetting(key) }, { writeSetting(key, it) }))
+    }
+
+    private fun arbitrationStep(result: SettingArbitrator.Result) = ExecutionStep(
+        "设置仲裁 · ${ActionType.fromCode(result.setting)?.label ?: result.setting}",
+        when (result.status) {
+            SettingArbitrator.Status.APPLIED, SettingArbitrator.Status.RESTORED -> ExecutionStatus.SUCCESS
+            SettingArbitrator.Status.PRESERVED, SettingArbitrator.Status.WAITING -> ExecutionStatus.SKIPPED
+            SettingArbitrator.Status.FAILED -> ExecutionStatus.FAILED
+        }, result.detail,
+    )
 
     /**
      * 原值缺失时的恢复兜底（对应类注释“否则按 on/off 反转”）：

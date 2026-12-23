@@ -47,7 +47,12 @@ internal object AutomationPauseUi {
     fun refresh(activity: Activity) {
         val paused = AppPrefs.automationPaused(activity)
         val view = activity.findViewById<TextView>(R.id.btnAutomationPause)
-        view.text = if (paused) "已暂停 · 点击恢复" else "运行中 · 暂停"
+        view.text = when {
+            paused -> "已暂停 · 点击恢复"
+            activity is MainActivity && activity.resources.configuration.fontScale > 1.3f -> "暂停"
+            else -> "运行中 · 暂停"
+        }
+        if (activity is MainActivity) view.visibility = if (paused) View.GONE else View.VISIBLE
         if (view is MaterialButton) {
             val iconRes = if (paused) R.drawable.ic_play else R.drawable.ic_pause
             val colorRes = if (paused) R.color.accent_warning else R.color.accent_success

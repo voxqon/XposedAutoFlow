@@ -40,6 +40,24 @@ class MainActivity : AppCompatActivity() {
     private var groupFilter: String? = null
     private var filterByGroup = false
     private var visibleRules = emptyList<Rule>()
+    private val runtimeUiHandler = Handler(Looper.getMainLooper())
+    private var lastPhases = emptyMap<String, String?>()
+    private val refreshRuntimeUi = object : Runnable {
+        override fun run() {
+            val current = AppPrefs.loadRules(this@MainActivity)
+            val phases = current.associate { it.id to DiagnosticsUi.rulePhaseLabel(it) }
+            if (phases != lastPhases) {
+                val previous = lastPhases
+                lastPhases = phases
+                if (filter.selectedItemPosition == 3) refresh(current)
+                else adapter.currentList.forEachIndexed { index, rule ->
+                    if (previous[rule.id] != phases[rule.id]) adapter.notifyItemChanged(index)
+                }
+            }
+            updateEngineStatusPill()
+            runtimeUiHandler.postDelayed(this, if (phases.values.any { it?.startsWith("等待条件") == true }) 1_000 else 5_000)
+        }
+    }
     private val notificationPermission = ExecutionNotificationPermission(this)
     private val configurationObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) {
@@ -62,15 +80,22 @@ class MainActivity : AppCompatActivity() {
         search = findViewById(R.id.editRuleSearch)
         clearSearchBtn = findViewById(R.id.btnClearSearch)
         filter = findViewById(R.id.spinnerRuleFilter)
+        groupFilter = savedInstanceState?.getString("groupFilter")
+        filterByGroup = savedInstanceState?.getBoolean("filterByGroup") ?: false
 
         adapter = RuleAdapter(
             onToggle = { rule, checked ->
                 val list = AppPrefs.loadRules(this)
                 list.indexOfFirst { it.id == rule.id }.takeIf { it >= 0 }?.let { idx ->
                     val old = list[idx]
-                    list[idx] = old.copy(enabled = checked, updatedAt = System.currentTimeMillis())
-                    AppPrefs.saveRules(this, list)
-                    refresh(list)
+                    val failure = if (checked && !old.configIssue.isNullOrBlank()) old.configIssue else runCatching {
+                        list[idx] = old.copy(enabled = checked, updatedAt = System.currentTimeMillis())
+                        AppPrefs.saveRules(this, list)
+                    }.exceptionOrNull()?.let { "保存启停状态失败，请重试" }
+                    if (failure == null) refresh(list) else {
+                        adapter.notifyItemChanged(visibleRules.indexOfFirst { it.id == rule.id }.coerceAtLeast(0))
+                        Snackbar.make(recyclerRules, failure, Snackbar.LENGTH_LONG).show()
+                    }
                 }
             },
             onClick = { rule ->
@@ -84,7 +109,7 @@ class MainActivity : AppCompatActivity() {
             refresh(AppPrefs.loadRules(this))
         }
         clearSearchBtn.setOnClickListener { search.text.clear() }
-        filter.adapter = ArrayAdapter(this, R.layout.item_spinner_selected, listOf("全部", "已启用", "已停用"))
+        filter.adapter = ArrayAdapter(this, R.layout.item_spinner_selected, listOf("全部", "已启用", "已停用", "运行中", "异常"))
             .apply { setDropDownViewResource(R.layout.item_spinner_dropdown) }
         filter.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
@@ -125,6 +150,12 @@ class MainActivity : AppCompatActivity() {
         refresh(AppPrefs.loadRules(this))
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("groupFilter", groupFilter)
+        outState.putBoolean("filterByGroup", filterByGroup)
+        super.onSaveInstanceState(outState)
+    }
+
     private fun showTemplates() {
         MaterialAlertDialogBuilder(this).setTitle("从模板新建")
             .setItems(RuleTemplates.titles.toTypedArray()) { _, index ->
@@ -140,6 +171,7 @@ class MainActivity : AppCompatActivity() {
             "复制为停用规则",
             "移动到分组",
             "删除规则",
+            "将执行动作提取为任务",
         )
         if (rule.enabled && rule.mode == RuleMode.ONE_SHOT) {
             items.add("立即运行一次")
@@ -177,13 +209,46 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     5 -> confirmDelete(rule)
-                    6 -> Toast.makeText(
+                    6 -> extractTask(rule)
+                    7 -> Toast.makeText(
                         this,
                         runCatching { AppPrefs.runOnce(this, rule.id) }.getOrElse { "无法提交：${it.message}" },
                         Toast.LENGTH_LONG,
                     ).show()
                 }
             }.setNegativeButton("关闭", null).showResponsive()
+    }
+
+    private fun extractTask(rule: Rule) {
+        if (rule.actions.isEmpty()) {
+            Snackbar.make(recyclerRules, "这条规则没有可提取的执行动作", Snackbar.LENGTH_LONG).show()
+            return
+        }
+        val name = EditText(this).apply {
+            hint = "任务名称"
+            setSingleLine()
+            setText(rule.name.take(100))
+        }
+        val dialog = MaterialAlertDialogBuilder(this).setTitle("提取为可复用任务")
+            .setMessage("复制规则的执行动作。触发条件、退出和恢复动作仍留在该规则。")
+            .setView(name).setNegativeButton("取消", null).setPositiveButton("创建任务", null).showResponsive()
+        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val label = name.text.toString().trim()
+            if (label.isBlank() || label.length > 100) {
+                name.error = "请输入 1–100 字的任务名称"
+                return@setOnClickListener
+            }
+            val id = UUID.randomUUID().toString()
+            runCatching {
+                AppPrefs.editTasks(this) {
+                    it += com.github.voxqon.xposed.autoflow.model.AutomationTask(id, label, rule.actions,
+                        System.currentTimeMillis())
+                }
+            }.onSuccess {
+                dialog.dismiss()
+                startActivity(Intent(this, EditorActivity::class.java).putExtra(EditorActivity.EXTRA_TASK, id))
+            }.onFailure { name.error = it.message ?: "无法创建任务" }
+        }
     }
 
     private fun chooseGroup(title: String, includeUngrouped: Boolean = true, selected: (String?) -> Unit) {
@@ -351,6 +416,13 @@ class MainActivity : AppCompatActivity() {
         refresh(list)
         AutomationPauseUi.refresh(this)
         updateEngineStatusPill()
+        runtimeUiHandler.removeCallbacks(refreshRuntimeUi)
+        runtimeUiHandler.postDelayed(refreshRuntimeUi, 1_000)
+    }
+
+    override fun onPause() {
+        runtimeUiHandler.removeCallbacks(refreshRuntimeUi)
+        super.onPause()
     }
 
     private fun applyContentBottomPadding() {
@@ -379,13 +451,18 @@ class MainActivity : AppCompatActivity() {
             val statusMatch = when (filter.selectedItemPosition) {
                 1 -> rule.enabled
                 2 -> !rule.enabled
+                3 -> DiagnosticsUi.rulePhaseLabel(rule)?.let {
+                    it == "执行中" || it == "已生效" || it == "等待退出" || it.startsWith("等待条件")
+                } == true
+                4 -> rule.configIssue != null
                 else -> true
             }
             groupMatch && queryMatch && statusMatch
         }
         adapter.submitList(visible)
         visibleRules = visible
-        findViewById<TextView>(R.id.btnRuleGroups).text = if (filterByGroup) groupFilter ?: "未分组" else "分组与批量"
+        findViewById<TextView>(R.id.btnRuleGroups).text =
+            if (filterByGroup) groupFilter ?: "未分组" else "分组"
         findViewById<TextView>(R.id.textRuleCount).text =
             getString(R.string.rules_count, list.size, list.count { it.enabled })
 

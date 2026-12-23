@@ -10,6 +10,8 @@ import com.github.voxqon.xposed.autoflow.model.Condition
 import com.github.voxqon.xposed.autoflow.model.ConditionType
 import com.github.voxqon.xposed.autoflow.model.Rule
 import com.github.voxqon.xposed.autoflow.model.RuleMode
+import com.github.voxqon.xposed.autoflow.model.WaitSpec
+import com.github.voxqon.xposed.autoflow.model.WaitTimeout
 import com.github.voxqon.xposed.autoflow.store.RuleConfigContract
 import com.github.voxqon.xposed.autoflow.store.RuleStore
 import org.junit.After
@@ -74,6 +76,62 @@ class RuleEngineTest {
     }
 
     private fun broadcasts(action: String) = shadowOf(app).broadcastIntents.count { it.action == action }
+
+    @Test
+    fun bluetoothDisconnectOnlyTriggersAfterAnUnbrokenThirtySeconds() {
+        val condition = Condition(ConditionType.BT_DEVICE, "car", "disconnect", sustainSeconds = 30)
+        start(rule(listOf(Action(ActionType.BROADCAST, "test.disconnect"))).copy(mode = RuleMode.ONE_SHOT,
+            conditions = listOf(Condition(ConditionType.GROUP, children = listOf(condition))), exitConditions = emptyList()))
+        fun bluetooth(op: String) {
+            engine.post(Event(EventTypes.BTDEV, value = "car", value2 = op))
+            shadowOf(thread.looper).idle()
+        }
+        bluetooth("connect")
+        bluetooth("disconnect")
+        shadowOf(thread.looper).idleFor(Duration.ofSeconds(29))
+        bluetooth("connect")
+        shadowOf(thread.looper).idleFor(Duration.ofSeconds(1))
+        assertEquals(0, broadcasts("test.disconnect"))
+        bluetooth("disconnect")
+        shadowOf(thread.looper).idleFor(Duration.ofSeconds(29))
+        bluetooth("disconnect")
+        assertEquals(0, broadcasts("test.disconnect"))
+        shadowOf(thread.looper).idleFor(Duration.ofSeconds(1))
+        assertEquals(1, broadcasts("test.disconnect"))
+        shadowOf(thread.looper).idleFor(Duration.ofSeconds(31))
+        assertEquals(1, broadcasts("test.disconnect"))
+    }
+
+    @Test
+    fun wifiWaitFallsBackOnceAndLateConnectionCannotRunSuccessBranch() {
+        val wait = Action(ActionType.WAIT_UNTIL, wait = WaitSpec(Condition(ConditionType.WIFI_SSID, "Home", "connect"),
+            30, listOf(Action(ActionType.BROADCAST, "test.wifi.success")), WaitTimeout.FALLBACK,
+            listOf(Action(ActionType.BROADCAST, "test.wifi.timeout"))))
+        start(rule(listOf(wait, Action(ActionType.BROADCAST, "test.wifi.end")))
+            .copy(mode = RuleMode.ONE_SHOT, exitConditions = emptyList()))
+        event(EventTypes.SCREEN_ON)
+        shadowOf(thread.looper).idleFor(Duration.ofSeconds(30))
+        engine.post(Event(EventTypes.SSID, value = "Home", value2 = "connect"))
+        shadowOf(thread.looper).idle()
+        assertEquals(0, broadcasts("test.wifi.success"))
+        assertEquals(1, broadcasts("test.wifi.timeout"))
+        assertEquals(1, broadcasts("test.wifi.end"))
+    }
+
+    @Test
+    fun disablingRuleRemovesItsConditionWaitAndDoesNotDispatchTheFallback() {
+        val wait = Action(ActionType.WAIT_UNTIL, wait = WaitSpec(Condition(ConditionType.WIFI_SSID, "Home", "connect"),
+            30, listOf(Action(ActionType.BROADCAST, "test.wait.success")), WaitTimeout.FALLBACK,
+            listOf(Action(ActionType.BROADCAST, "test.wait.timeout"))))
+        start(rule(listOf(wait, Action(ActionType.BROADCAST, "test.wait.end")))
+            .copy(mode = RuleMode.ONE_SHOT, exitConditions = emptyList()))
+        event(EventTypes.SCREEN_ON)
+        save(emptyList())
+        event(EventTypes.CONFIGURATION)
+        engine.post(Event(EventTypes.SSID, value = "Home", value2 = "connect"))
+        shadowOf(thread.looper).idleFor(Duration.ofSeconds(31))
+        assertEquals(0, broadcasts("test.wait.success") + broadcasts("test.wait.timeout") + broadcasts("test.wait.end"))
+    }
 
     @Test
     fun oneShotKeepsChangesAndCanRunAgainAfterFailureAndCooldown() {

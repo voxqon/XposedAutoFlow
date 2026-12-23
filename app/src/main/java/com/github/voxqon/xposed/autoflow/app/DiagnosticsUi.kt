@@ -39,6 +39,10 @@ internal object DiagnosticsUi {
         val data = (0 until rules.length()).asSequence().mapNotNull(rules::optJSONObject)
             .firstOrNull { it.optString("id") == rule.id && it.optLong("updated") == rule.updatedAt }
             ?: return null
+        if (!data.isNull("wait")) {
+            val elapsed = SystemClock.elapsedRealtime() - snap.optLong("elapsed")
+            return "等待条件 · ${((data.optLong("wait") - elapsed).coerceAtLeast(0) + 999) / 1000} 秒"
+        }
         return when (data.optString("phase")) {
             "executing" -> "执行中"
             "exit" -> "等待退出"
@@ -237,16 +241,54 @@ internal object DiagnosticsUi {
         )
         MaterialAlertDialogBuilder(context).setTitle("${rule.name} · 状态与诊断").setView(view)
             .setNegativeButton("关闭", null).setPositiveButton("只评估逻辑") { _, _ -> simulate(context, rule) }
+            .setNeutralButton("判断轨迹") { _, _ -> timeline(context, rule) }
             .showResponsive()
     }
 
-    private fun simulate(context: Context, rule: Rule) {
-        val wall = System.currentTimeMillis()
-        val state = StateStore()
+    fun timeline(context: Context, rule: Rule) {
+        val data = latest?.optJSONArray("trace")
+        val entries = if (data == null) emptyList() else (0 until data.length()).asSequence()
+            .mapNotNull(data::optJSONObject).filter { it.optString("id") == rule.id }.toList().takeLast(20).asReversed()
+        val title = entries.firstOrNull()?.optString("reason") ?: "暂无相关判断"
+        val rows = entries.map { row ->
+            val version = if (row.optLong("version") == rule.updatedAt) "" else " · 历史配置"
+            val values = row.optJSONArray("conditions")
+            val states = if (values == null) "" else (0 until values.length()).joinToString(" · ") {
+                "${it + 1} ${tri(values.opt(it))}"
+            }
+            Triple("${time(row.optLong("time"))}\n${row.optString("phase")}$version",
+                "${row.optString("outcome")} · ${row.optString("reason")}" + if (states.isBlank()) "" else "\n$states",
+                null)
+        }
+        val view = renderDialog(context, title, R.drawable.bg_pill_primary to R.color.primary, rows,
+            "轨迹仅包含条件结果和原因。已提交的动作是否成功，请查同一时间的执行记录。")
+        val wait = rulePhaseLabel(rule)?.startsWith("等待条件") == true
+        val dialog = MaterialAlertDialogBuilder(context).setTitle("${rule.name} · 判断轨迹").setView(view)
+            .setNegativeButton("关闭", null)
+            .setPositiveButton("复制脱敏摘要") { _, _ ->
+                val summary = entries.joinToString("\n") {
+                    "${time(it.optLong("time"))} · ${it.optString("reason")} · ${it.optString("outcome")}"
+                }
+                context.getSystemService(ClipboardManager::class.java)
+                    ?.setPrimaryClip(ClipData.newPlainText("判断轨迹", summary))
+            }
+        if (wait) dialog.setNeutralButton("取消运行") { _, _ ->
+            context.contentResolver.call(com.github.voxqon.xposed.autoflow.store.RuleConfigContract.URI,
+                com.github.voxqon.xposed.autoflow.store.RuleConfigContract.CANCEL_RUN, rule.id, null)
+        } else if (entries.firstOrNull()?.optLong("version") == rule.updatedAt) {
+            dialog.setNeutralButton("编辑此规则") { _, _ -> EditorActivity.start(context, rule.id) }
+        }
+        dialog.showResponsive()
+    }
+
+    private fun simulate(context: Context, rule: Rule, wall: Long = System.currentTimeMillis(), state: StateStore = StateStore(),
+        touched: Set<String> = emptySet()) {
         fun evalCalendar(c: Condition): Boolean? = when (c.type) {
             ConditionType.TIMER, ConditionType.TIME_RANGE -> ConditionEvaluator.stateSatisfied(c, state, 0, wall)
             ConditionType.GROUP -> RuntimeDiagnostics.any(c.children.map(::evalCalendar))
-            else -> null
+            else -> if (c.sustainSeconds > 0) null else
+                RuntimeDiagnostics.condition(c, com.github.voxqon.xposed.autoflow.engine.Event(
+                    com.github.voxqon.xposed.autoflow.engine.EventTypes.CONFIGURATION), state, touched, 0, wall)
         }
         val date = TriggerSchedule.allowsAtMillis(rule.scheduleMode, rule.allowedDaysMask, wall)
         val ranges = rule.conditions.filter { it.type == ConditionType.TIME_RANGE }.map(::evalCalendar)
@@ -271,13 +313,56 @@ internal object DiagnosticsUi {
         }
         val view = renderDialog(
             context,
-            "仅日期与时间逻辑评估（非真实执行）",
+            if (touched.isEmpty()) "仅日期与时间逻辑评估（非真实执行）" else "正在使用手动输入的模拟状态",
             R.drawable.bg_pill_primary to R.color.primary,
             rows,
-            "仅使用当前设备时间检查日期、定时与时间范围逻辑。设备实时状态、真实事件、冷却与执行状态均未参与；不会执行任何动作，也不能验证系统接口是否可用。",
+            "设备实时状态、真实事件、持续时长、冷却与执行状态均未参与；不会执行动作或写入运行日志。",
         )
         MaterialAlertDialogBuilder(context).setTitle("模拟检查 · 当前时间")
             .setView(view)
+            .setNeutralButton("填写模拟状态") { _, _ -> simulationInputs(context, rule) }
             .setPositiveButton("关闭", null).showResponsive()
+    }
+
+    fun simulationInputs(context: Context, rule: Rule) {
+        val form = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = (16 * resources.displayMetrics.density).toInt()
+            setPadding(p, 0, p, p)
+        }
+        fun field(hint: String) = android.widget.EditText(context).apply { this.hint = hint; form.addView(this) }
+        val date = field("日期时间 · 2026-12-22 18:30")
+        val battery = field("电量 0–100（留空为未知）")
+        val ssid = field("Wi-Fi 名称；填写「断开」表示未连接")
+        val bluetooth = field("已连接蓝牙名称；填写「断开」表示未连接")
+        val app = field("当前前台应用包名")
+        val dialog = MaterialAlertDialogBuilder(context).setTitle("模拟日期和系统状态")
+            .setView(android.widget.ScrollView(context).apply { addView(form) })
+            .setNegativeButton("取消", null).setPositiveButton("评估", null).showResponsive()
+        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val wall = runCatching {
+                val text = date.text.toString().trim()
+                if (text.isBlank()) System.currentTimeMillis() else java.time.LocalDateTime.parse(text.replace(' ', 'T'))
+                    .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            }.getOrElse { date.error = "请输入 年-月-日 时:分"; return@setOnClickListener }
+            val level = battery.text.toString().trim()
+            if (level.isNotEmpty() && level.toIntOrNull() !in 0..100) {
+                battery.error = "请输入 0–100"; return@setOnClickListener
+            }
+            val state = StateStore().apply {
+                batteryLevel = level.toIntOrNull() ?: -1
+                ssid.text.toString().trim().takeIf { it.isNotEmpty() }?.let {
+                    currentSsid = it.takeUnless { it == "断开" }
+                    wifiConnected = currentSsid != null
+                    wifiOn = currentSsid != null
+                }
+                bluetooth.text.toString().trim().takeIf { it.isNotEmpty() }?.let {
+                    if (it == "断开") noteBluetooth(false) else noteBluetoothDevice(it, true)
+                }
+                foregroundPkg = app.text.toString().trim().takeIf { it.isNotEmpty() }
+            }
+            dialog.dismiss()
+            simulate(context, rule, wall, state, setOf("simulation"))
+        }
     }
 }

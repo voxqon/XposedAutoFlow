@@ -10,20 +10,24 @@ import com.github.voxqon.xposed.autoflow.model.MAX_RULE_GROUP_LENGTH
 import com.github.voxqon.xposed.autoflow.model.MAX_RULE_PRIORITY
 import com.github.voxqon.xposed.autoflow.model.MAX_TIMER_CATCH_UP_MINUTES
 import com.github.voxqon.xposed.autoflow.model.ActionType
+import com.github.voxqon.xposed.autoflow.model.AutomationTask
+import com.github.voxqon.xposed.autoflow.model.TaskLibrary
 import com.github.voxqon.xposed.autoflow.store.ExecutionLogStore
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class BackupData(val rules: List<Rule>, val logLimit: Int, val groups: List<String> = emptyList())
+data class BackupData(val rules: List<Rule>, val logLimit: Int, val groups: List<String> = emptyList(),
+    val tasks: List<AutomationTask> = emptyList())
 
 object BackupCodec {
     const val MAX_BYTES = 5 * 1024 * 1024
     private const val FORMAT = "autotasklite.backup"
 
     fun encode(data: BackupData): String = JSONObject().put("format", FORMAT)
-        .put("version", 1).put("createdAt", System.currentTimeMillis())
+        .put("version", 2).put("createdAt", System.currentTimeMillis())
         .put("rules", JSONArray(RuleJson.rulesToJson(data.rules)))
         .put("groups", JSONArray(data.groups))
+        .put("tasks", TaskLibrary.encode(data.tasks))
         .put("logLimit", data.logLimit).toString(2)
 
     internal fun encodeForStorage(data: BackupData): String = encode(data).also { decode(it) }
@@ -31,7 +35,7 @@ object BackupCodec {
     fun decode(json: String): BackupData {
         require(json.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "备份文件超过 5 MiB" }
         val o = JSONObject(json)
-        require(o.getString("format") == FORMAT && integer(o, "version") == 1L) {
+        require(o.getString("format") == FORMAT && integer(o, "version") in 1L..2L) {
             "不支持的备份格式或版本"
         }
         val limit = integer(o, "logLimit")
@@ -43,6 +47,7 @@ object BackupCodec {
             val raw = array.getJSONObject(i)
             require(raw.get("enabled") is Boolean) { "规则状态无效" }
             val rule = requireNotNull(RuleJson.ruleFromJson(raw)) { "规则内容无效" }
+            require(!raw.getBoolean("enabled") || rule.configIssue == null) { "启用的备份规则包含无效条件或动作" }
             require(!raw.has("group") || validGroup(raw.opt("group"))) { "规则分组名称无效" }
             require(integer(raw, "timerCatchUpMinutes", 0) in 0..MAX_TIMER_CATCH_UP_MINUTES.toLong()) { "定时补跑窗口无效" }
             require(integer(raw, "priority", 0) in -MAX_RULE_PRIORITY.toLong()..MAX_RULE_PRIORITY.toLong()) { "规则优先级无效" }
@@ -91,7 +96,12 @@ object BackupCodec {
                 name as String
             }.distinct()
         } else emptyList()
-        return BackupData(rules, limit.toInt(), groups)
+        val tasks = if (o.has("tasks")) TaskLibrary.decode(o.getJSONArray("tasks")) else emptyList()
+        tasks.forEach { TaskLibrary.resolve(it.actions, tasks, it.id) }
+        rules.forEach {
+            TaskLibrary.resolve(it.actions + it.restoreActions, tasks)
+        }
+        return BackupData(rules, limit.toInt(), groups, tasks)
     }
 
     private fun validGroup(name: Any?) = name is String && name.isNotBlank() && name.length <= MAX_RULE_GROUP_LENGTH

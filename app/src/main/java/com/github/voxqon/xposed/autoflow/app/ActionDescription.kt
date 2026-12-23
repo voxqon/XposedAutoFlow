@@ -7,6 +7,14 @@ import com.github.voxqon.xposed.autoflow.model.SoundSpec
 
 fun Action.description(): String {
     val description = when {
+        type == ActionType.WAIT_UNTIL -> wait?.let {
+            "等待 ${it.condition.description()} · 最多 ${it.timeoutSeconds} 秒 · ${it.onTimeout.label}"
+        } ?: "等待直到（未配置）"
+        type == ActionType.TASK_REFERENCE -> appName?.let { "运行任务：$it" } ?: "运行任务"
+        type == ActionType.HTTP_REQUEST -> if (param == null) "HTTP 请求（未绑定）" else "HTTP 请求（本地凭据）"
+        type == ActionType.SCREEN_BRIGHTNESS -> "设置屏幕亮度 $param%"
+        type == ActionType.SCREEN_TIMEOUT -> "自动息屏 $param 秒"
+        type == ActionType.KEEP_AWAKE -> param?.let { "保持常亮 $it 秒" } ?: "保持常亮至规则退出"
         type == ActionType.IF_ELSE -> branch?.let {
             "如果 ${it.condition.description()}（${it.whenTrue.size} 项），否则（${it.whenFalse.size} 项）"
         } ?: "如果／否则（无效）"

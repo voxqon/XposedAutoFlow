@@ -25,23 +25,41 @@
         android:paddingHorizontal="@dimen/page_horizontal_padding"
         android:paddingBottom="10dp">
 
-        <HorizontalScrollView
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:scrollbars="none">
+            android:orientation="horizontal">
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:gravity="center_vertical"
+                android:text="执行记录"
+                android:textColor="@color/text_title"
+                android:textStyle="bold" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnOpenTrace"
+                style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:text="判断轨迹" />
+        </LinearLayout>
 
             <com.google.android.material.chip.ChipGroup
                 android:id="@+id/chipsLogFilter"
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 app:chipSpacingHorizontal="6dp"
-                app:singleLine="true">
+                app:singleLine="false">
 
                 <com.google.android.material.chip.Chip
                     android:id="@+id/chipFilterRule"
                     style="@style/Widget.MaterialComponents.Chip.Action"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxWidth="240dp"
                     android:text="全部规则"
                     app:chipIcon="@drawable/ic_filter"
                     app:chipIconSize="16dp" />
@@ -81,8 +99,20 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="已提交" />
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipLogPeriod"
+                    style="@style/Widget.MaterialComponents.Chip.Action"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="全部时间" />
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipClearLogFilter"
+                    style="@style/Widget.MaterialComponents.Chip.Action"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="清除筛选"
+                    android:visibility="gone" />
             </com.google.android.material.chip.ChipGroup>
-        </HorizontalScrollView>
 
         <TextView
             android:id="@+id/textLogsSummary"

@@ -8,6 +8,8 @@ import com.github.voxqon.xposed.autoflow.store.RuleStore
 import com.github.voxqon.xposed.autoflow.store.RuleConfigContract
 import org.json.JSONArray
 import org.json.JSONObject
+import com.github.voxqon.xposed.autoflow.model.AutomationTask
+import com.github.voxqon.xposed.autoflow.model.TaskLibrary
 
 /**
  * 模块 App 侧的规则读写（SharedPreferences + JSON）。
@@ -20,6 +22,7 @@ object AppPrefs {
 
     private val lock = Any()
     private const val KEY_GROUPS = "rule_groups"
+    private const val KEY_TASKS = "tasks"
     private const val UI_PREFS = "auto_task_ui"
     private const val KEY_NIGHT_MODE = "night_mode"
     private fun sharedPrefs(ctx: Context, name: String): SharedPreferences =
@@ -59,9 +62,49 @@ object AppPrefs {
         notifyChanged(ctx)
     }
 
-    fun replaceRules(ctx: Context, rules: List<Rule>, groups: List<String> = groups(ctx)) = synchronized(lock) {
+    fun loadTasks(ctx: Context): List<AutomationTask> = runCatching {
+        TaskLibrary.decode(JSONArray(prefs(ctx).getString(KEY_TASKS, "[]")))
+    }.getOrDefault(emptyList())
+
+    fun editTasks(ctx: Context, edit: (MutableList<AutomationTask>) -> Unit) = synchronized(lock) {
+        val tasks = loadTasks(ctx).toMutableList()
+        edit(tasks)
+        val json = TaskLibrary.encode(tasks)
+        TaskLibrary.decode(json).forEach { TaskLibrary.resolve(it.actions, tasks, it.id) }
+        check(prefs(ctx).edit().putString(KEY_TASKS, json.toString()).commit()) { "无法保存任务" }
+        notifyChanged(ctx)
+    }
+
+    fun deleteTask(ctx: Context, id: String, inlineReferences: Boolean) = synchronized(lock) {
+        val tasks = loadTasks(ctx)
+        val target = requireNotNull(tasks.firstOrNull { it.id == id }) { "任务已经不存在" }
+        val remaining = tasks.filterNot { it.id == id }
+        val rules = loadRules(ctx)
+        val referenced = rules.any { TaskLibrary.references(it.actions + it.restoreActions, id) } ||
+            remaining.any { TaskLibrary.references(it.actions, id) }
+        require(inlineReferences || !referenced) { "此任务已被引用，请先查看受影响的规则与任务" }
+        val now = System.currentTimeMillis()
+        val updatedTasks = remaining.map {
+            if (!TaskLibrary.references(it.actions, id)) it
+            else it.copy(actions = TaskLibrary.inline(it.actions, target), updatedAt = now)
+        }
+        val updatedRules = rules.map {
+            if (!TaskLibrary.references(it.actions + it.restoreActions, id)) it
+            else it.copy(actions = TaskLibrary.inline(it.actions, target),
+                restoreActions = TaskLibrary.inline(it.restoreActions, target), updatedAt = now)
+        }
+        TaskLibrary.decode(TaskLibrary.encode(updatedTasks)).forEach { TaskLibrary.resolve(it.actions, updatedTasks, it.id) }
+        val roundTrip = RuleJson.rulesFromJson(RuleJson.rulesToJson(updatedRules)).associateBy { it.id }
+        require(updatedRules.filter { it.updatedAt == now }.all { rule ->
+            roundTrip[rule.id]?.let { it.configIssue == null && it.actions == rule.actions && it.restoreActions == rule.restoreActions } == true
+        }) { "转换后的动作数量或分支深度超出上限" }
+        replaceRules(ctx, updatedRules, groups(ctx), updatedTasks)
+    }
+
+    fun replaceRules(ctx: Context, rules: List<Rule>, groups: List<String> = groups(ctx),
+        tasks: List<AutomationTask> = loadTasks(ctx)) = synchronized(lock) {
         check(prefs(ctx).edit().putString(RuleStore.KEY_RULES, RuleJson.rulesToJson(rules))
-            .putStringSet(KEY_GROUPS, groups.toSet()).commit()) {
+            .putStringSet(KEY_GROUPS, groups.toSet()).putString(KEY_TASKS, TaskLibrary.encode(tasks).toString()).commit()) {
             "无法写入恢复的规则"
         }
         notifyChanged(ctx)
@@ -105,6 +148,11 @@ object AppPrefs {
         ctx.contentResolver.call(RuleConfigContract.URI, RuleConfigContract.MANUAL_RUN, id, null)
             ?.getString("message") ?: "规则引擎不可用"
 
+    fun taskRequest(ctx: Context, id: String, cancel: Boolean = false): String =
+        ctx.contentResolver.call(RuleConfigContract.URI,
+            if (cancel) RuleConfigContract.CANCEL_RUN else RuleConfigContract.RUN_TASK,
+            if (cancel) "task-$id" else id, null)?.getString("message") ?: "规则引擎不可用"
+
     fun nightMode(ctx: Context): Int =
         sharedPrefs(ctx, UI_PREFS).getInt(KEY_NIGHT_MODE, androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
 
@@ -122,6 +170,7 @@ object AppPrefs {
 
     fun configurationSnapshot(ctx: Context): String = synchronized(lock) {
         JSONObject().put("rules", prefs(ctx).getString(RuleStore.KEY_RULES, "[]"))
+            .put("tasks", prefs(ctx).getString(KEY_TASKS, "[]"))
             .put("initialized", prefs(ctx).contains(RuleStore.KEY_RULES))
             .put("shellAllowed", shellAllowed(ctx))
             .put("floatingBottomBar", floatingBottomBar(ctx))

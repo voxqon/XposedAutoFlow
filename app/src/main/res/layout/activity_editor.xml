@@ -39,11 +39,20 @@
             android:textStyle="bold" />
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnCheckRule"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:paddingHorizontal="8dp"
+            android:text="检查" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/btnSave"
             style="@style/Widget.AutoTaskLite.Button.Primary"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:minHeight="44dp"
+            android:minHeight="48dp"
             android:paddingHorizontal="18dp"
             android:text="@string/save" />
     </LinearLayout>
@@ -206,6 +215,7 @@
 
             <!-- Step 1: Trigger Conditions -->
             <com.google.android.material.card.MaterialCardView
+                android:id="@+id/cardTriggerConditions"
                 style="@style/Widget.AutoTaskLite.Card"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -541,6 +551,7 @@
 
             <!-- Step 5: Schedule & Advanced -->
             <com.google.android.material.card.MaterialCardView
+                android:id="@+id/cardRuleOptions"
                 style="@style/Widget.AutoTaskLite.Card"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -732,6 +743,21 @@
                             android:minHeight="48dp"
                             android:text="启用音量冲突仲裁（仅状态型规则）" />
 
+                        <com.google.android.material.switchmaterial.SwitchMaterial
+                            android:id="@+id/switchSettingArbitration"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
+                            android:text="启用全局设置仲裁" />
+
+                        <Spinner
+                            android:id="@+id/spinnerRecovery"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
+                            android:contentDescription="最后一条候选退出后的恢复方式"
+                            android:spinnerMode="dropdown" />
+
                         <com.google.android.material.textfield.TextInputLayout
                             android:id="@+id/layoutRulePriority"
                             style="@style/Widget.AutoTaskLite.TextInput"
@@ -739,7 +765,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="6dp"
                             android:hint="规则优先级"
-                            app:helperText="−100 到 100，数值越大越优先。同优先级按规则列表顺序。仅影响启用仲裁的音量动作。">
+                            app:helperText="数值越大越优先。同优先级按规则列表顺序；仍有候选时由最高优先级候选接管。">
 
                             <com.google.android.material.textfield.TextInputEditText
                                 android:id="@+id/editRulePriority"

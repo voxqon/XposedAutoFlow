@@ -81,12 +81,23 @@ class SettingsViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun applyRestore(data: BackupData, merge: Boolean) = local(if (merge) "合并" else "替换", allowPending = true) {
         val before = snapshot()
-        val rules = if (merge) LocalBackup.merge(before.rules, data.rules) else data.rules.map {
+        val existing = before.tasks.mapTo(hashSetOf()) { it.id }
+        val used = (before.tasks + data.tasks).mapTo(hashSetOf()) { it.id }
+        val mapped = if (merge) data.tasks.filter { it.id in existing }.associate {
+            it.id to generateSequence { java.util.UUID.randomUUID().toString() }.first(used::add)
+        } else emptyMap()
+        fun remap(steps: List<com.github.voxqon.xposed.autoflow.model.Action>) =
+            com.github.voxqon.xposed.autoflow.model.TaskLibrary.remap(steps, mapped)
+        val incoming = data.rules.map { it.copy(actions = remap(it.actions), restoreActions = remap(it.restoreActions)) }
+        val tasks = (if (merge) before.tasks else emptyList()) + data.tasks.map {
+            it.copy(id = mapped[it.id] ?: it.id, actions = remap(it.actions))
+        }
+        val rules = if (merge) LocalBackup.merge(before.rules, incoming) else incoming.map {
             // Force a new diagnostics generation even for a replacement with matching IDs/timestamps.
             it.copy(updatedAt = System.currentTimeMillis())
         }
         if (!merge) LocalBackup.preserve(app, before)
-        AppPrefs.replaceRules(app, rules, if (merge) (before.groups + data.groups).distinct() else data.groups)
+        AppPrefs.replaceRules(app, rules, if (merge) (before.groups + data.groups).distinct() else data.groups, tasks)
         if (!merge) ExecutionLogStore.get(app).setLimit(data.logLimit)
         BackupUiState(message = if (merge) "已合并 ${data.rules.size} 条停用规则" else "已替换为 ${rules.size} 条规则")
     }

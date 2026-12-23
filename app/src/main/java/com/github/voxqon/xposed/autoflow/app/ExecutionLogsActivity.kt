@@ -43,6 +43,7 @@ class ExecutionLogsActivity : AppCompatActivity() {
     private var currentLimit = ExecutionLogStore.DEFAULT_LIMIT
     private var selectedRule: String? = null
     private var selectedStatus: ExecutionStatus? = null
+    private var periodDays = 0
     private var lastLoadError: String? = null
     private var syncingChips = false
 
@@ -61,6 +62,7 @@ class ExecutionLogsActivity : AppCompatActivity() {
             intent.getStringExtra(EXTRA_RULE_ID)
         } else null
         selectedStatus = ExecutionStatus.entries.firstOrNull { it.name == savedInstanceState?.getString("status") }
+        periodDays = savedInstanceState?.getInt("period") ?: 0
 
         findViewById<MaterialToolbar>(R.id.logsToolbar).apply {
             navigationContentDescription = "返回"
@@ -91,6 +93,18 @@ class ExecutionLogsActivity : AppCompatActivity() {
         }
 
         findViewById<View>(R.id.chipFilterRule).setOnClickListener { chooseRule() }
+        findViewById<View>(R.id.btnOpenTrace).setOnClickListener { chooseTrace() }
+        findViewById<View>(R.id.chipClearLogFilter).setOnClickListener { clearFilters() }
+        findViewById<View>(R.id.chipLogPeriod).setOnClickListener {
+            val days = listOf(0, 1, 7, 30)
+            MaterialAlertDialogBuilder(this).setTitle("按记录时间筛选")
+                .setSingleChoiceItems(days.map(::periodLabel).toTypedArray(), days.indexOf(periodDays)) { dialog, index ->
+                    periodDays = days[index]
+                    dialog.dismiss()
+                    syncStatusChips()
+                    applyFilterAndRender()
+                }.setNegativeButton("取消", null).showResponsive()
+        }
         bindStatusChips()
 
         findViewById<RecyclerView>(R.id.recyclerLogs).apply {
@@ -98,6 +112,28 @@ class ExecutionLogsActivity : AppCompatActivity() {
             adapter = this@ExecutionLogsActivity.adapter
         }
         BottomNavHelper.apply(this, findViewById(R.id.bottomNav), ::applyContentBottomPadding)
+    }
+
+    private fun chooseTrace() {
+        val rules = AppPrefs.loadRules(this)
+        val selected = rules.firstOrNull { it.id == selectedRule }
+        if (selected != null) return DiagnosticsUi.timeline(this, selected)
+        val dialog = MaterialAlertDialogBuilder(this).setTitle("判断轨迹")
+        if (rules.isEmpty()) dialog.setMessage("请先创建规则").setPositiveButton("关闭", null)
+        else dialog.setItems(rules.map { it.name }.toTypedArray()) { _, index ->
+            DiagnosticsUi.timeline(this, rules[index])
+        }.setNegativeButton("取消", null)
+        dialog.showResponsive()
+    }
+
+    private fun periodLabel(days: Int) = if (days == 0) "全部时间" else "最近 $days 天"
+
+    private fun clearFilters() {
+        selectedRule = null
+        selectedStatus = null
+        periodDays = 0
+        syncStatusChips()
+        applyFilterAndRender()
     }
 
     private fun bindStatusChips() {
@@ -137,12 +173,16 @@ class ExecutionLogsActivity : AppCompatActivity() {
                 ?: id
         }
         findViewById<Chip>(R.id.chipFilterRule).text = ruleName?.let { "规则：$it" } ?: "全部规则"
+        findViewById<Chip>(R.id.chipLogPeriod).text = periodLabel(periodDays)
+        findViewById<Chip>(R.id.chipClearLogFilter).visibility =
+            if (selectedRule != null || selectedStatus != null || periodDays != 0) View.VISIBLE else View.GONE
         syncingChips = false
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString(EXTRA_RULE_ID, selectedRule)
         outState.putString("status", selectedStatus?.name)
+        outState.putInt("period", periodDays)
         super.onSaveInstanceState(outState)
     }
 
@@ -202,12 +242,13 @@ class ExecutionLogsActivity : AppCompatActivity() {
     }
 
     private fun applyFilterAndRender() {
+        val since = if (periodDays == 0) Long.MIN_VALUE else System.currentTimeMillis() - periodDays * 86_400_000L
         val logs = allLogs.filter {
             (selectedRule == null || it.ruleId == selectedRule) &&
-                (selectedStatus == null || it.status == selectedStatus)
+                (selectedStatus == null || it.status == selectedStatus) && it.startedAt >= since
         }
         adapter.submitList(logs)
-        val hasFilter = selectedRule != null || selectedStatus != null
+        val hasFilter = selectedRule != null || selectedStatus != null || periodDays != 0
         val filterHint = if (hasFilter) " · 筛选后 ${logs.size} 条（共 ${allLogs.size} 条）" else ""
         findViewById<TextView>(R.id.textLogsSummary).text = if (currentLimit == 0) {
             "日志保存已关闭（保留上限为 0 条）"
@@ -245,12 +286,7 @@ class ExecutionLogsActivity : AppCompatActivity() {
                 emptyHint.text = "尝试切换结果筛选或查看全部规则"
                 emptyBtn.visibility = View.VISIBLE
                 emptyBtn.text = "清除筛选"
-                emptyBtn.setOnClickListener {
-                    selectedRule = null
-                    selectedStatus = null
-                    syncStatusChips()
-                    applyFilterAndRender()
-                }
+                emptyBtn.setOnClickListener { clearFilters() }
             }
             logs.isEmpty() -> {
                 emptyLayout.visibility = View.VISIBLE

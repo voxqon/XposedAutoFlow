@@ -9,6 +9,8 @@ internal object RuleConflicts {
             ActionType.INCOGNITO, ActionType.MEDIA_VOLUME, ActionType.ALARM_VOLUME, ActionType.RING_VOLUME -> it.type.label
             ActionType.WIFI, ActionType.WIFI_CONNECTION -> "Wi-Fi"
             ActionType.BLUETOOTH, ActionType.BLUETOOTH_CONNECTION -> "蓝牙"
+            ActionType.AUTO_BRIGHTNESS, ActionType.SCREEN_BRIGHTNESS, ActionType.RESTORE_SCREEN -> "屏幕亮度及模式"
+            ActionType.SCREEN_TIMEOUT, ActionType.KEEP_AWAKE -> "自动息屏"
             else -> null
         }
     }.toSet()

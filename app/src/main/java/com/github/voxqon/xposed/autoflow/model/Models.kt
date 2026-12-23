@@ -48,6 +48,9 @@ enum class ConditionType(val code: String, val label: String, val paramHint: Str
     BT_CONNECTED("bt_connected", "已连接任意蓝牙设备", null),
     BT_DISCONNECTED("bt_disconnected", "未连接蓝牙设备", null),
     APP_NOT_FOREGROUND("app_not_fg", "指定应用不在前台", "包名"),
+    NOTIFICATION("notification", "通知内容匹配", "选择应用和匹配内容"),
+    MEDIA_STATE("media_state", "媒体播放状态", "可选：播放器包名"),
+    HOTSPOT_CLIENTS("hotspot_clients", "热点连接设备", "数量或指定设备标识"),
     GROUP("group", "条件组（任一满足）", null);
 
     val isAppCondition: Boolean
@@ -92,7 +95,16 @@ enum class ActionType(val code: String, val label: String, val paramHint: String
     RING_VOLUME("ring_volume", "设置铃声音量", "音量百分比，0-100"),
     CUSTOM_NOTIFICATION("custom_notification", "发送自定义通知", "通知标题"),
     IF_ELSE("if_else", "如果／否则", null),
-    SYSTEM_ALARM("system_alarm", "调用系统闹钟（一次性）", null);
+    SYSTEM_ALARM("system_alarm", "调用系统闹钟（一次性）", null),
+    WAIT_UNTIL("wait_until", "等待直到", null),
+    SCREEN_BRIGHTNESS("screen_brightness", "设置屏幕亮度", "亮度百分比，0–100"),
+    AUTO_BRIGHTNESS("auto_brightness", "自动亮度", "on / off"),
+    SCREEN_TIMEOUT("screen_timeout", "设置自动息屏时间", "秒数，15–86400"),
+    KEEP_AWAKE("keep_awake", "保持屏幕常亮", "秒数，1–3600；状态型可留空"),
+    RESTORE_SCREEN("restore_screen", "恢复本次运行的屏幕设置", null),
+    MEDIA_CONTROL("media_control", "控制媒体播放", "可选：播放器包名"),
+    HTTP_REQUEST("http_request", "HTTP 请求 / Webhook", null),
+    TASK_REFERENCE("task_reference", "运行任务", null);
 
     val isSwitchAction: Boolean
         get() = this == LOCATION || this == WIFI || this == BLUETOOTH ||
@@ -150,9 +162,19 @@ data class Condition(
     val placeName: String? = null,
     val appName: String? = null,
     val children: List<Condition> = emptyList(),
+    val sustainSeconds: Long = 0L,
 ) {
     /** Groups occupy one condition slot; their children are ordinary conditions. */
     fun leaves(): List<Condition> = if (type == ConditionType.GROUP) children else listOf(this)
+
+    fun supportsSustain(): Boolean = when (type) {
+        ConditionType.APP_LEFT, ConditionType.APP_COLD_START, ConditionType.APP_KILLED,
+        ConditionType.SCREEN_OFF_FOR, ConditionType.SCREEN_ON_FOR, ConditionType.TIMER,
+        ConditionType.NOTIFICATION, ConditionType.GROUP, ConditionType.TIME_RANGE -> false
+        ConditionType.GEOFENCE -> GeofenceSpec.isStateMode(param2)
+        ConditionType.WIFI_SSID, ConditionType.BT_DEVICE -> param2 in setOf("connect", "disconnect", "not_connected")
+        else -> true
+    }
 }
 
 /** 单个动作。delaySeconds 是动作开始前等待的时间。 */
@@ -163,14 +185,44 @@ data class Action(
     val appName: String? = null,
     val delaySeconds: Long = 0L,
     val branch: ActionBranch? = null,
+    val wait: WaitSpec? = null,
+    val resultBranch: ActionResultBranch? = null,
 )
+
+enum class WaitTimeout(val label: String) {
+    CONTINUE("超时后继续"), STOP("超时后停止"), FALLBACK("执行超时分支"),
+}
+
+data class WaitSpec(
+    val condition: Condition,
+    val timeoutSeconds: Long,
+    val whenSatisfied: List<Action> = emptyList(),
+    val onTimeout: WaitTimeout = WaitTimeout.CONTINUE,
+    val whenTimeout: List<Action> = emptyList(),
+) {
+    fun isValid(): Boolean = timeoutSeconds in 1..MAX_WAIT_SECONDS &&
+        condition.supportsSustain() && condition.sustainSeconds == 0L &&
+        when (condition.type) {
+            ConditionType.WIFI_SSID, ConditionType.BT_DEVICE,
+            ConditionType.GEOFENCE -> !condition.param.isNullOrBlank()
+            else -> ActionBranch.validCondition(condition)
+        }
+}
+
+data class ActionResultBranch(val success: List<Action>, val failure: List<Action>)
+
+enum class RecoveryPolicy(val label: String) {
+    RESTORE("始终恢复原值"),
+    PRESERVE_EXTERNAL("检测到外部修改则保留当前值"),
+    KEEP_CURRENT("退出后保持当前值"),
+}
 
 data class ActionBranch(val condition: Condition, val whenTrue: List<Action>, val whenFalse: List<Action>) {
     companion object {
         fun supports(type: ConditionType) = type !in setOf(
             ConditionType.APP_LEFT, ConditionType.APP_COLD_START, ConditionType.APP_KILLED,
             ConditionType.TIMER, ConditionType.GROUP, ConditionType.GEOFENCE,
-            ConditionType.WIFI_SSID, ConditionType.BT_DEVICE,
+            ConditionType.WIFI_SSID, ConditionType.BT_DEVICE, ConditionType.NOTIFICATION,
         )
 
         fun validCondition(condition: Condition) = supports(condition.type) && when (condition.type) {
@@ -186,7 +238,16 @@ data class ActionBranch(val condition: Condition, val whenTrue: List<Action>, va
     }
 }
 
-fun Action.leaves(): List<Action> = branch?.let { it.whenTrue + it.whenFalse } ?: listOf(this)
+fun Action.children(): List<Action> = when {
+    branch != null -> branch.whenTrue + branch.whenFalse
+    wait != null -> wait.whenSatisfied + wait.whenTimeout
+    resultBranch != null -> resultBranch.success + resultBranch.failure
+    else -> emptyList()
+}
+
+fun Action.leaves(): List<Action> = children().let { children ->
+    if (children.isEmpty()) listOf(this) else listOf(this) + children.flatMap { it.leaves() }
+}
 
 /**
  * 规则结构体：
@@ -214,6 +275,9 @@ data class Rule(
     val timerCatchUpMinutes: Int = 0,
     val volumeArbitration: Boolean = false,
     val priority: Int = 0,
+    val settingArbitration: Boolean = false,
+    val recoveryPolicy: RecoveryPolicy = RecoveryPolicy.RESTORE,
+    val configIssue: String? = null,
 )
 
 const val MAX_TIMER_CATCH_UP_MINUTES = 120
@@ -221,4 +285,8 @@ const val MAX_RULE_PRIORITY = 100
 const val MAX_RULE_GROUP_LENGTH = 60
 const val MAX_RULE_COOLDOWN_SECONDS = 604_800L
 const val MAX_ACTION_DELAY_SECONDS = 604_800L
+const val MAX_SUSTAIN_SECONDS = 604_800L
+const val MAX_WAIT_SECONDS = 86_400L
+const val MAX_CONFIG_ACTIONS = 256
+const val MAX_ACTION_DEPTH = 4
 const val ALL_DAYS_MASK = 0b1111111

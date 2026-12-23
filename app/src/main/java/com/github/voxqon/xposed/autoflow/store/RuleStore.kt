@@ -9,6 +9,8 @@ import com.github.voxqon.xposed.autoflow.model.RuleJson
 import com.github.voxqon.xposed.autoflow.util.XLog
 import org.json.JSONArray
 import org.json.JSONObject
+import com.github.voxqon.xposed.autoflow.model.AutomationTask
+import com.github.voxqon.xposed.autoflow.model.TaskLibrary
 
 /** Private app storage is read through a UID-checked provider; failures retain the last good rules. */
 object RuleStore {
@@ -26,6 +28,10 @@ object RuleStore {
     data class Automation(val paused: Boolean, val changedAt: Long)
     @Volatile private var cache: List<Rule> = emptyList()
     private var lastJson: String? = null
+    private var lastTasks: String? = null
+    @Volatile private var tasks: List<AutomationTask> = emptyList()
+
+    fun tasks(): List<AutomationTask> = tasks
     private var lastProbe = -1L
     private var lastWarning = -1L
     private var legacyAttempted = false
@@ -95,6 +101,11 @@ object RuleStore {
                 }
             }
             val json = data.getString("rules")
+            val taskJson = data.optString("tasks", "[]")
+            if (taskJson != lastTasks) {
+                tasks = runCatching { TaskLibrary.decode(JSONArray(taskJson)) }.getOrDefault(emptyList())
+                lastTasks = taskJson
+            }
             if (json != lastJson) {
                 val array = JSONArray(json)
                 val parsed = (0 until array.length()).mapNotNull {

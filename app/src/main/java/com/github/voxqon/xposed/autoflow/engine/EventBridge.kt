@@ -73,8 +73,8 @@ object EventBridge {
                             logRejected("event bridge: rejected invalid event payload")
                             return@receive
                         }
-                        if (event.type == EventTypes.GEOFENCE) {
-                            logRejected("event bridge: rejected local-only geofence event")
+                        if (event.type in setOf(EventTypes.GEOFENCE, EventTypes.MEDIA_STATE, EventTypes.NOTIFICATION_MATCH)) {
+                            logRejected("event bridge: rejected event supplied through the wrong source")
                             return@receive
                         }
                         engine.post(event)

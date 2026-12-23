@@ -30,6 +30,10 @@ class StateStore {
     @Volatile var headsetConnected: Boolean? = null
     @Volatile var airplaneModeOn: Boolean? = null
     @Volatile var hotspotOn: Boolean? = null
+    var hotspotClientCount: Int? = null
+    var hotspotClients: Set<String>? = null
+    var mediaStates: Map<String, Set<String>> = emptyMap()
+    var mediaObservedAt: Long = -1
     @Volatile var wifiConnected: Boolean? = null
     @Volatile private var bluetoothConnectionKnown = false
     val bluetoothConnected: Boolean?
@@ -76,6 +80,7 @@ class StateStore {
         btOn = on
         if (!on) {
             connectedBtDevices = emptySet()
+            reportedDisconnectedBtDevices.clear()
             bluetoothConnectionKnown = true
         }
     }
@@ -85,6 +90,13 @@ class StateStore {
         bluetoothConnectionKnown = true
         // Broadcasts include name|MAC; the MAC remains stable when the device name changes.
         val id = device.substringAfterLast('|')
+        reportedDisconnectedBtDevices.removeAll { it.substringAfterLast('|').equals(id, ignoreCase = true) }
+        if (!connected) {
+            if (reportedDisconnectedBtDevices.size >= 64) {
+                reportedDisconnectedBtDevices.remove(reportedDisconnectedBtDevices.first())
+            }
+            reportedDisconnectedBtDevices.add(device)
+        }
         val others = connectedBtDevices.filterNot { it.substringAfterLast('|').equals(id, ignoreCase = true) }
         connectedBtDevices = if (connected) others.toSet() + device else others.toSet()
         if (connected) btOn = true
@@ -94,4 +106,15 @@ class StateStore {
         connectedBtDevices.any { current ->
             current.split('|').any { it.equals(device, ignoreCase = true) }
         }
+
+    private val reportedDisconnectedBtDevices = LinkedHashSet<String>()
+
+    fun bluetoothDeviceState(device: String): Boolean? = when {
+        isBluetoothDeviceConnected(device) -> true
+        bluetoothConnected == false -> false
+        reportedDisconnectedBtDevices.any { current ->
+            current.split('|').any { it.equals(device, ignoreCase = true) }
+        } -> false
+        else -> null
+    }
 }

@@ -30,8 +30,9 @@ internal enum class ConditionCategory(val label: String, vararg val types: Condi
     NIGHT("夜间模式", ConditionType.NIGHT_MODE),
     HEADSET("有线耳机", ConditionType.HEADSET_CONNECTED, ConditionType.HEADSET_DISCONNECTED),
     AIRPLANE("飞行模式", ConditionType.AIRPLANE_MODE),
-    HOTSPOT("个人热点", ConditionType.HOTSPOT_ON),
+    HOTSPOT("个人热点", ConditionType.HOTSPOT_ON, ConditionType.HOTSPOT_CLIENTS),
     GROUP("条件组（任一满足）", ConditionType.GROUP),
+    NOTIFICATION_MEDIA("通知与媒体", ConditionType.NOTIFICATION, ConditionType.MEDIA_STATE),
 }
 
 internal class ConditionPickerEditor(

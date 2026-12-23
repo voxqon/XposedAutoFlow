@@ -36,7 +36,7 @@
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="@string/app_name"
+                        android:text="规则"
                         android:textColor="@color/text_title"
                         android:textSize="20sp"
                         android:textStyle="bold" />
@@ -55,7 +55,7 @@
                     style="@style/Widget.MaterialComponents.Button.OutlinedButton"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:minHeight="40dp"
+                    android:minHeight="48dp"
                     android:paddingHorizontal="12dp"
                     android:textSize="12sp"
                     app:cornerRadius="20dp"
@@ -76,6 +76,8 @@
                     android:background="@drawable/bg_pill_neutral"
                     android:clickable="true"
                     android:focusable="true"
+                    android:minHeight="48dp"
+                    android:gravity="center_vertical"
                     android:paddingHorizontal="10dp"
                     android:paddingVertical="3dp"
                     android:text="引擎：状态未知"
@@ -118,6 +120,8 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:background="?attr/selectableItemBackgroundBorderless"
+                    android:minHeight="48dp"
+                    android:gravity="center_vertical"
                     android:paddingHorizontal="8dp"
                     android:paddingVertical="4dp"
                     android:text="立即恢复"
@@ -163,8 +167,8 @@
 
                 <ImageButton
                     android:id="@+id/btnClearSearch"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="清除搜索"
                     android:padding="10dp"
@@ -174,36 +178,33 @@
             </LinearLayout>
 
             <!-- Filter & Quick actions strip -->
-            <HorizontalScrollView
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:scrollbars="none">
-
-                <LinearLayout
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
                     <Spinner
                         android:id="@+id/spinnerRuleFilter"
-                        android:layout_width="wrap_content"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
                         android:layout_height="wrap_content"
                         android:background="@drawable/bg_spinner"
-                        android:contentDescription="按启用状态筛选"
-                        android:minHeight="42dp"
+                        android:contentDescription="规则状态筛选"
+                        android:minHeight="48dp"
                         android:spinnerMode="dropdown" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnRuleGroups"
                         style="@style/Widget.AutoTaskLite.Button.Outlined"
-                        android:layout_width="wrap_content"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
-                        android:minHeight="42dp"
-                        android:paddingHorizontal="12dp"
-                        android:text="分组与批量"
+                        android:minHeight="48dp"
+                        android:paddingHorizontal="4dp"
+                        android:text="分组"
                         android:textSize="13sp"
                         app:icon="@drawable/ic_group"
                         app:iconSize="16dp" />
@@ -211,17 +212,17 @@
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnTemplates"
                         style="@style/Widget.AutoTaskLite.Button.Outlined"
-                        android:layout_width="wrap_content"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
-                        android:minHeight="42dp"
-                        android:paddingHorizontal="12dp"
+                        android:minHeight="48dp"
+                        android:paddingHorizontal="4dp"
                         android:text="模板"
                         android:textSize="13sp"
                         app:icon="@drawable/ic_template"
                         app:iconSize="16dp" />
-                </LinearLayout>
-            </HorizontalScrollView>
+            </LinearLayout>
         </LinearLayout>
 
         <View
