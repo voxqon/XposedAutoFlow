@@ -14,8 +14,8 @@ android {
         applicationId = "com.github.voxqon.xposed.autoflow"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = providers.environmentVariable("AUTOFLOW_VERSION_NAME").getOrElse("1.3.0")
+        versionCode = 6
+        versionName = providers.environmentVariable("AUTOFLOW_VERSION_NAME").getOrElse("1.3.1")
         testInstrumentationRunner = "com.github.voxqon.xposed.autoflow.ConnectionCatalogDeviceVerification"
         resourceConfigurations += listOf("en", "zh")
     }

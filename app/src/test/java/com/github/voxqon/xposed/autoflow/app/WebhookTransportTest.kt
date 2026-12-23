@@ -1,5 +1,6 @@
 package com.github.voxqon.xposed.autoflow.app
 
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -7,6 +8,7 @@ import okhttp3.mockwebserver.SocketPolicy
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
@@ -49,24 +51,38 @@ class WebhookTransportTest {
     }
 
     @Test
-    fun timeoutDisconnectAndCancellationProduceAtMostOneResult() = MockWebServer().use { server ->
-        val transport = transportTo(server)
+    fun timeoutAndDisconnectEachReportOneFailure() {
+        assertFailure(SocketPolicy.NO_RESPONSE, 2, "HTTP 请求超时")
+        assertFailure(SocketPolicy.DISCONNECT_AFTER_REQUEST, 15, "网络不可用")
+    }
+
+    private fun assertFailure(policy: SocketPolicy, timeoutSeconds: Int, expectedMessage: String) =
+        MockWebServer().use { server ->
+            val dispatcher = Dispatcher()
+            val finished = CountDownLatch(1)
+            dispatcher.idleCallback = Runnable { finished.countDown() }
+            val results = LinkedBlockingQueue<Pair<Boolean, String>>()
+            val spec = WebhookRequest("https://example.invalid/endpoint", "GET", timeoutSeconds = timeoutSeconds)
+            server.enqueue(MockResponse().setSocketPolicy(policy))
+            transportTo(server, dispatcher).start(spec, "rule") { ok, detail -> results.offer(ok to detail) }
+            assertNotNull("Server did not receive the request", server.takeRequest(10, TimeUnit.SECONDS))
+            assertTrue("Request did not finish", finished.await(20, TimeUnit.SECONDS))
+            assertEquals(listOf(false to expectedMessage), results.toList())
+        }
+
+    @Test
+    fun cancellingAnInFlightRequestDoesNotReportAResult() = MockWebServer().use { server ->
+        val dispatcher = Dispatcher()
+        val finished = CountDownLatch(1)
+        dispatcher.idleCallback = Runnable { finished.countDown() }
         val results = LinkedBlockingQueue<Pair<Boolean, String>>()
-        val spec = WebhookRequest("https://example.invalid/endpoint", "GET", timeoutSeconds = 1)
-        fun start() = transport.start(spec, "rule") { ok, detail -> results.offer(ok to detail) }
+        val spec = WebhookRequest("https://example.invalid/endpoint", "GET", timeoutSeconds = 15)
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
-        start()
-        assertEquals(false to "HTTP 请求超时", results.poll(5, TimeUnit.SECONDS))
-        server.takeRequest(5, TimeUnit.SECONDS)
-        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
-        start()
-        assertEquals(false to "网络不可用", results.poll(5, TimeUnit.SECONDS))
-        server.takeRequest(5, TimeUnit.SECONDS)
-        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
-        val cancel = start()
-        assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+        val cancel = transportTo(server, dispatcher).start(spec, "rule") { ok, detail -> results.offer(ok to detail) }
+        assertNotNull("Server did not receive the request", server.takeRequest(10, TimeUnit.SECONDS))
         cancel()
-        assertNull(results.poll(1_200, TimeUnit.MILLISECONDS))
+        assertTrue("Cancelled request did not finish", finished.await(10, TimeUnit.SECONDS))
+        assertTrue("Cancelled request reported a result", results.isEmpty())
     }
 
     @Test
@@ -80,9 +96,10 @@ class WebhookTransportTest {
     }
 
     // Route only the test client's already validated HTTPS requests to the local MockWebServer.
-    private fun transportTo(server: MockWebServer) = WebhookTransport(OkHttpClient.Builder().addInterceptor { chain ->
-        val request = chain.request()
-        check(request.url.isHttps && request.url.host == "example.invalid")
-        chain.proceed(request.newBuilder().url(server.url(request.url.encodedPath)).build())
-    }.build())
+    private fun transportTo(server: MockWebServer, dispatcher: Dispatcher = Dispatcher()) =
+        WebhookTransport(OkHttpClient.Builder().dispatcher(dispatcher).addInterceptor { chain ->
+            val request = chain.request()
+            check(request.url.isHttps && request.url.host == "example.invalid")
+            chain.proceed(request.newBuilder().url(server.url(request.url.encodedPath)).build())
+        }.build())
 }

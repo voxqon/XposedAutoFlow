@@ -9,6 +9,7 @@ import com.github.voxqon.xposed.autoflow.model.Rule
 import com.github.voxqon.xposed.autoflow.store.ExecutionLogStore
 import android.app.NotificationManager
 import android.app.Notification
+import android.database.ContentObserver
 import android.net.Uri
 import android.provider.Settings
 import com.github.voxqon.xposed.autoflow.model.SoundKind
@@ -29,6 +30,7 @@ import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowMediaPlayer
 import org.robolectric.shadows.util.DataSource
 import org.robolectric.Shadows.shadowOf
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.time.Duration
 
@@ -219,33 +221,47 @@ class ExecutionPipelineTest {
     @Test
     fun exitConnectionIsNotCancelledByCapturedValueRestorationButCanBeCancelledExplicitly() {
         val app = RuntimeEnvironment.getApplication()
-        val provider = Robolectric.buildContentProvider(ExecutionLogProvider::class.java).create().get()
-        ShadowContentResolver.registerProviderInternal("com.github.voxqon.xposed.autoflow.execution-logs", provider)
         val action = Action(ActionType.WIFI_CONNECTION, "Not currently connected", "disconnect")
         val rule = Rule("exit connection", "Exit task", true, emptyList(), emptyList(), emptyList(),
             listOf(action), 1, 1)
         val executor = ActionExecutor { app }
-        executor.executeLogged(rule, "Exit", "test", listOf(action), capture = false, restoreCaptured = true)
-        val connections = shadowOf(ShadowLooper.getAllLoopers().first { it.thread.name == "atlt-connections" })
-        connections.idle()
         val store = ExecutionLogStore.get(app)
-        fun awaitStatus(): ExecutionStatus {
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
-            while (System.nanoTime() < deadline) {
-                store.load().firstOrNull()?.takeIf { it.status != ExecutionStatus.SUBMITTED }?.let { return it.status }
-                Thread.sleep(5)
+        val logChanges = LinkedBlockingQueue<Unit>()
+        val observer = object : ContentObserver(null) {
+            override fun onChange(selfChange: Boolean) {
+                logChanges.offer(Unit)
             }
-            error("Connection completion was not recorded")
         }
-        assertEquals(ExecutionStatus.SUCCESS, awaitStatus())
-        store.clear()
-        connections.pause()
-        // Advance the wall clock so this execution is newer than clear's timestamp.
-        org.robolectric.shadows.ShadowSystemClock.advanceBy(Duration.ofMillis(1))
-        executor.executeLogged(rule, "Exit", "test", listOf(action), capture = false)
-        executor.cancelPending(rule.id)
-        connections.idle()
-        assertEquals(ExecutionStatus.SKIPPED, awaitStatus())
+        fun awaitCompletion(previousId: String? = null): ExecutionLog {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while (true) {
+                store.load().firstOrNull {
+                    it.ruleId == rule.id && it.id != previousId && it.status != ExecutionStatus.SUBMITTED
+                }?.let { return it }
+                check(logChanges.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS) != null) {
+                    "Connection completion was not recorded"
+                }
+            }
+        }
+        app.contentResolver.registerContentObserver(ExecutionLogStore.CONTENT_URI, false, observer)
+        try {
+            executor.executeLogged(rule, "Exit", "test", listOf(action), capture = false, restoreCaptured = true)
+            val connections = shadowOf(ShadowLooper.getAllLoopers().first { it.thread.name == "atlt-connections" })
+            connections.idle()
+            val restored = awaitCompletion()
+            assertEquals(ExecutionStatus.SUCCESS, restored.status)
+            connections.pause()
+            try {
+                executor.executeLogged(rule, "Exit", "test", listOf(action), capture = false)
+                executor.cancelPending(rule.id)
+                connections.idle()
+                assertEquals(ExecutionStatus.SKIPPED, awaitCompletion(restored.id).status)
+            } finally {
+                connections.unPause()
+            }
+        } finally {
+            app.contentResolver.unregisterContentObserver(observer)
+        }
     }
 
     @Test
